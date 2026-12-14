@@ -7,7 +7,13 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .helpers import build_camera_device_info, build_nvr_device_info, get_dvr_serial
+from .debug import sanitize_debug
+from .helpers import (
+    build_camera_device_info,
+    build_nvr_device_info,
+    get_dvr_serial,
+    register_discovery,
+)
 
 
 def _iso_from_ts(value):
@@ -23,6 +29,12 @@ def _iso_from_ts(value):
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]
     dvr_serial = get_dvr_serial(coordinator, entry)
+    register_discovery(
+        coordinator, entry, async_add_entities, lambda: _entities(coordinator, entry, dvr_serial)
+    )
+
+
+def _entities(coordinator, entry, dvr_serial):
     entities = [
         HikvisionNVRSystemInfoSensor(coordinator, entry, dvr_serial),
         HikvisionNVRStorageInfoSensor(coordinator, entry, dvr_serial),
@@ -53,7 +65,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 HikvisionCameraVideoDetectedObjectsSensor(coordinator, dvr_serial, cam_id),
             ]
         )
-    async_add_entities(entities)
+    return entities
 
 
 class BaseCameraEntity(CoordinatorEntity):
@@ -61,6 +73,10 @@ class BaseCameraEntity(CoordinatorEntity):
         super().__init__(coordinator)
         self._dvr_serial = dvr_serial
         self._cam_id = str(cam_id)
+
+    @property
+    def available(self):
+        return self.coordinator.last_update_success and bool(self._cam())
 
     def _cam(self):
         return next((c for c in self.coordinator.data.get("cameras", []) if str(c["id"]) == self._cam_id), {})
@@ -98,6 +114,10 @@ class BaseCameraAudioSensor(CoordinatorEntity):
         self._attr_has_entity_name = True
         self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_{key}"
 
+    @property
+    def available(self):
+        return self.coordinator.last_update_success and bool(self._cam())
+
     def _cam(self):
         return next((c for c in self.coordinator.data.get("cameras", []) if str(c["id"]) == self._cam_id), {})
 
@@ -126,6 +146,8 @@ class BaseCameraAudioSensor(CoordinatorEntity):
         state = self._audio_state()
         cfg = self._audio_config()
         return {
+            "entry_id": self.coordinator.entry.entry_id,
+            "bridge_role": f"audio_{self._key}",
             "channel": self._cam_id,
             "enabled": state.get("enabled"),
             "classifier_enabled": state.get("classifier_enabled"),
@@ -141,8 +163,7 @@ class BaseCameraAudioSensor(CoordinatorEntity):
             "classifier_threshold": cfg.get("classifier_threshold"),
             "classifier_runtime_status": state.get("classifier_runtime_status"),
             "classifier_runtime_backend": state.get("classifier_runtime_backend"),
-            "classifier_runtime_error": state.get("classifier_runtime_error"),
-            "classifier_model_source": cfg.get("classifier_model_source"),
+            "classifier_runtime_error": sanitize_debug(state.get("classifier_runtime_error")),
             "classifier_backend": cfg.get("classifier_backend"),
             "calibration_profile": state.get("calibration_profile"),
             "calibration_score": state.get("calibration_score"),
@@ -157,7 +178,11 @@ class BaseCameraVideoSensor(CoordinatorEntity):
         self._key = key
         self._attr_name = name
         self._attr_has_entity_name = True
-        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_{key}"
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_video_{key}"
+
+    @property
+    def available(self):
+        return self.coordinator.last_update_success and bool(self._cam())
 
     def _cam(self):
         return next((c for c in self.coordinator.data.get("cameras", []) if str(c["id"]) == self._cam_id), {})
@@ -174,20 +199,24 @@ class BaseCameraVideoSensor(CoordinatorEntity):
 
     @property
     def native_value(self):
-        return self._video_state().get(self._key)
+        value = self._video_state().get(self._key)
+        if isinstance(value, str) and len(value) > 255:
+            return value[:254] + "\u2026"
+        return value
 
     @property
     def extra_state_attributes(self):
         state = self._video_state()
         cfg = self._video_config()
         return {
+            "entry_id": self.coordinator.entry.entry_id,
             "channel": self._cam_id,
             "enabled": state.get("enabled"),
             "classifier_enabled": state.get("classifier_enabled"),
             "runtime_status": state.get("runtime_status"),
             "runtime_backend": state.get("runtime_backend"),
             "runtime_device": state.get("runtime_device"),
-            "runtime_error": state.get("runtime_error"),
+            "runtime_error": sanitize_debug(state.get("runtime_error")),
             "frames_processed": state.get("frames_processed"),
             "skipped_frames": state.get("skipped_frames"),
             "motion_gated_skips": state.get("motion_gated_skips"),
@@ -197,7 +226,6 @@ class BaseCameraVideoSensor(CoordinatorEntity):
             "idle_interval_seconds": cfg.get("idle_interval_seconds"),
             "cooldown_seconds": cfg.get("cooldown_seconds"),
             "motion_gated": cfg.get("motion_gated"),
-            "model_source": cfg.get("model_source"),
             "runtime_preference": cfg.get("runtime_preference"),
             "target_labels": cfg.get("target_labels"),
         }
@@ -212,7 +240,9 @@ class BaseNVREntity(CoordinatorEntity):
 
     @property
     def device_info(self):
-        return DeviceInfo(**build_nvr_device_info(self._dvr_serial, self._entry, self.coordinator.data.get("device_xml")))
+        return DeviceInfo(
+            **build_nvr_device_info(self._dvr_serial, self._entry, self.coordinator.data.get("device_xml"))
+        )
 
     def _nvr(self):
         return self.coordinator.data.get("nvr", {})
@@ -237,12 +267,14 @@ class HikvisionCameraInfoSensor(BaseCameraEntity, SensorEntity):
     def extra_state_attributes(self):
         cam = self._cam()
         return {
+            "entry_id": self.coordinator.entry.entry_id,
             "channel": cam.get("id"),
             "name": cam.get("name"),
             "device_name": cam.get("name"),
             "model": cam.get("model"),
             "manufacturer": cam.get("manufacturer") or "Hikvision",
             "serial_number": cam.get("serial_number"),
+            "identity_uncertain": cam.get("identity_uncertain", False),
             "firmware_version": cam.get("firmware_version"),
             "ip_address": cam.get("ip_address"),
             "manage_port": cam.get("manage_port"),
@@ -273,17 +305,25 @@ class HikvisionCameraStreamSensor(BaseCameraEntity, SensorEntity):
     @property
     def native_value(self):
         stream = self._stream()
-        return stream.get("resolved_profile") or stream.get("profile") or stream.get("requested_profile") or "unknown"
+        return (
+            stream.get("resolved_profile")
+            or stream.get("profile")
+            or stream.get("requested_profile")
+            or "unknown"
+        )
 
     @property
     def extra_state_attributes(self):
         stream = self._stream()
         audio_state = self._audio_state()
         return {
+            "entry_id": self.coordinator.entry.entry_id,
             "channel": self._cam_id,
             "stream_id": stream.get("id"),
             "stream_name": stream.get("stream_name") or stream.get("name"),
-            "stream_profile": stream.get("resolved_profile") or stream.get("profile") or stream.get("requested_profile"),
+            "stream_profile": stream.get("resolved_profile")
+            or stream.get("profile")
+            or stream.get("requested_profile"),
             "transport": stream.get("transport"),
             "video_input_channel_id": stream.get("video_input_channel_id"),
             "video_codec": stream.get("video_codec"),
@@ -294,8 +334,6 @@ class HikvisionCameraStreamSensor(BaseCameraEntity, SensorEntity):
             "constant_bitrate": stream.get("constant_bitrate"),
             "max_frame_rate": stream.get("max_frame_rate"),
             "audio_codec": stream.get("audio_codec"),
-            "rtsp_url": stream.get("rtsp_url"),
-            "rtsp_direct_url": stream.get("rtsp_direct_url"),
             "native_stream_status": audio_state.get("native_stream_status"),
             "native_stream_profile": audio_state.get("native_stream_profile"),
             "native_stream_source": audio_state.get("native_stream_source"),
@@ -318,6 +356,7 @@ class HikvisionNVRSystemInfoSensor(BaseNVREntity, SensorEntity):
         nvr = self._nvr()
         storage = self._storage()
         return {
+            "entry_id": self._entry.entry_id,
             "device_name": nvr.get("name"),
             "nvr_name": nvr.get("name"),
             "model": nvr.get("model"),
@@ -360,6 +399,7 @@ class HikvisionNVRStorageInfoSensor(BaseNVREntity, SensorEntity):
     def extra_state_attributes(self):
         storage = self._storage()
         return {
+            "entry_id": self._entry.entry_id,
             "disk_mode": storage.get("disk_mode"),
             "work_mode": storage.get("work_mode"),
             "disk_count": storage.get("disk_count", 0),
@@ -371,7 +411,7 @@ class HikvisionNVRStorageInfoSensor(BaseNVREntity, SensorEntity):
             "total_capacity_mb": storage.get("total_capacity_mb"),
             "used_capacity_mb": storage.get("used_capacity_mb"),
             "free_capacity_mb": storage.get("free_capacity_mb"),
-            "storage_health": "ok" if int(storage.get("failed_disks", 0) or 0) == 0 else "warning",
+            "storage_health": storage.get("storage_health", "unknown"),
             "hdds": storage.get("hdds", []),
             "storage_info_supported": storage.get("storage_info_supported", False),
             "storage_hdd_caps_supported": storage.get("storage_hdd_caps_supported", False),
@@ -389,6 +429,10 @@ class HikvisionNVRHDDSensor(BaseNVREntity, SensorEntity):
         self._attr_unique_id = f"hikvision_{dvr_serial}_nvr_hdd_{self._hdd_id}"
         self._attr_icon = "mdi:harddisk"
 
+    @property
+    def available(self):
+        return self.coordinator.last_update_success and bool(self._disk())
+
     def _disk(self):
         for disk in self._storage().get("hdds", []):
             if str(disk.get("id")) == self._hdd_id:
@@ -403,6 +447,7 @@ class HikvisionNVRHDDSensor(BaseNVREntity, SensorEntity):
     def extra_state_attributes(self):
         disk = self._disk()
         return {
+            "entry_id": self._entry.entry_id,
             "disk_id": disk.get("id"),
             "hdd_name": disk.get("name"),
             "hdd_type": disk.get("type"),
@@ -452,7 +497,7 @@ class HikvisionCameraAudioClassifierLabelSensor(BaseCameraAudioSensor, SensorEnt
     @property
     def extra_state_attributes(self):
         attrs = dict(super().extra_state_attributes)
-        attrs["classifier_metrics"] = self._audio_state().get("classifier_metrics") or {}
+        attrs["classifier_metrics"] = sanitize_debug(self._audio_state().get("classifier_metrics") or {})
         return attrs
 
 
@@ -463,7 +508,9 @@ class HikvisionCameraAudioLastEventSensor(BaseCameraAudioSensor, SensorEntity):
 
 class HikvisionCameraAudioClassifierConfidenceSensor(BaseCameraAudioSensor, SensorEntity):
     def __init__(self, coordinator, dvr_serial, cam_id):
-        super().__init__(coordinator, dvr_serial, cam_id, "Audio Classifier Confidence", "classifier_confidence")
+        super().__init__(
+            coordinator, dvr_serial, cam_id, "Audio Classifier Confidence", "classifier_confidence"
+        )
 
     @property
     def native_value(self):
@@ -472,7 +519,9 @@ class HikvisionCameraAudioClassifierConfidenceSensor(BaseCameraAudioSensor, Sens
 
 class HikvisionCameraAudioClassifierThresholdSensor(BaseCameraAudioSensor, SensorEntity):
     def __init__(self, coordinator, dvr_serial, cam_id):
-        super().__init__(coordinator, dvr_serial, cam_id, "Audio Classifier Threshold", "classifier_threshold")
+        super().__init__(
+            coordinator, dvr_serial, cam_id, "Audio Classifier Threshold", "classifier_threshold"
+        )
 
     @property
     def native_value(self):
@@ -490,13 +539,12 @@ class HikvisionCameraAudioStreamStatusSensor(BaseCameraAudioSensor, SensorEntity
         state = self._audio_state()
         attrs.update(
             {
-                "native_stream_error": state.get("native_stream_error"),
+                "native_stream_error": sanitize_debug(state.get("native_stream_error")),
                 "native_stream_started_at": _iso_from_ts(state.get("native_stream_started_ts")),
                 "native_stream_last_audio": _iso_from_ts(state.get("native_stream_last_audio_ts")),
                 "native_stream_frames": state.get("native_stream_frames"),
                 "native_stream_bytes": state.get("native_stream_bytes"),
                 "native_stream_restart_count": state.get("native_stream_restart_count"),
-                "ffmpeg_path": state.get("native_stream_ffmpeg_path"),
             }
         )
         return attrs
@@ -512,7 +560,6 @@ class HikvisionCameraAudioLastGunshotSensor(BaseCameraAudioSensor, SensorEntity)
         return _iso_from_ts(self._audio_state().get("last_gunshot_ts"))
 
 
-
 class HikvisionCameraVideoClassifierLabelSensor(BaseCameraVideoSensor, SensorEntity):
     def __init__(self, coordinator, dvr_serial, cam_id):
         super().__init__(coordinator, dvr_serial, cam_id, "Video Classifier Label", "top_label")
@@ -520,6 +567,7 @@ class HikvisionCameraVideoClassifierLabelSensor(BaseCameraVideoSensor, SensorEnt
     @property
     def extra_state_attributes(self):
         attrs = dict(super().extra_state_attributes)
+        attrs["top_label"] = self._video_state().get("top_label")
         attrs["detections"] = self._video_state().get("detections") or []
         return attrs
 
@@ -549,6 +597,10 @@ class HikvisionCameraVideoLastEventSensor(BaseCameraVideoSensor, SensorEntity):
     def __init__(self, coordinator, dvr_serial, cam_id):
         super().__init__(coordinator, dvr_serial, cam_id, "Video Last Event", "last_event")
 
+    @property
+    def extra_state_attributes(self):
+        return {**super().extra_state_attributes, "last_event": self._video_state().get("last_event")}
+
 
 class HikvisionCameraVideoLastDetectionSensor(BaseCameraVideoSensor, SensorEntity):
     def __init__(self, coordinator, dvr_serial, cam_id):
@@ -567,5 +619,12 @@ class HikvisionCameraVideoDetectedObjectsSensor(BaseCameraVideoSensor, SensorEnt
 
     @property
     def native_value(self):
-        labels = [str(label) for label in self._video_state().get("detected_labels", []) if str(label).strip()]
-        return ", ".join(labels) if labels else None
+        labels = [
+            str(label) for label in self._video_state().get("detected_labels", []) if str(label).strip()
+        ]
+        summary = ", ".join(dict.fromkeys(labels))
+        return (summary if len(summary) <= 255 else f"{len(labels)} detections") or None
+
+    @property
+    def extra_state_attributes(self):
+        return {**super().extra_state_attributes, "labels": self._video_state().get("detected_labels", [])}

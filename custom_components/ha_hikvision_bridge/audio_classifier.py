@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
 import importlib
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 
@@ -27,11 +28,11 @@ class _SignalHeuristicAudioClassifier:
         avg = sum(flattened) / len(flattened)
         peak = max(flattened)
         energy = sum(sample * sample for sample in flattened) / len(flattened)
-        rms = energy ** 0.5
+        rms = energy**0.5
         crest = peak / max(rms, 0.0001)
         transient = self._transient_score(flattened)
         zero_cross = self._zero_crossing_score(flattened)
-        tail_avg = sum(flattened[-max(4, len(flattened) // 10):]) / max(4, len(flattened) // 10)
+        tail_avg = sum(flattened[-max(4, len(flattened) // 10) :]) / max(4, len(flattened) // 10)
 
         if transient >= 0.58 and peak >= 0.9 and crest >= 2.4 and tail_avg <= avg * 0.92:
             confidence = min(0.99, 0.58 + (transient * 0.18) + (peak * 0.12) + min(crest / 10.0, 0.11))
@@ -124,6 +125,8 @@ class HikvisionAudioClassifier:
         self._heuristic = _SignalHeuristicAudioClassifier()
         self._runtime: _YamnetRuntime | None = None
         self._load_error: str | None = None
+        self._runtime_source: str | None = None
+        self._inference_lock = Lock()
 
     async def classify_clip(
         self,
@@ -140,7 +143,7 @@ class HikvisionAudioClassifier:
 
         backend = str(preferred_backend or "yamnet").strip().lower()
         if backend == "heuristic":
-            return self._heuristic.classify_clip(clip)
+            return await hass.async_add_executor_job(self._heuristic.classify_clip, clip)
 
         if backend == "yamnet":
             try:
@@ -152,7 +155,7 @@ class HikvisionAudioClassifier:
                 )
             except Exception as err:
                 self._load_error = str(err)
-                fallback = self._heuristic.classify_clip(clip)
+                fallback = await hass.async_add_executor_job(self._heuristic.classify_clip, clip)
                 if fallback is None:
                     return None
                 metrics = dict(fallback.get("metrics") or {})
@@ -161,9 +164,10 @@ class HikvisionAudioClassifier:
                 fallback["source"] = "signal_heuristic"
                 fallback["backend"] = "signal_heuristic"
                 fallback["requested_backend"] = "yamnet"
+                fallback["error"] = str(err)
                 return fallback
 
-        return self._heuristic.classify_clip(clip)
+        return await hass.async_add_executor_job(self._heuristic.classify_clip, clip)
 
     def _classify_clip_yamnet_sync(
         self,
@@ -171,6 +175,10 @@ class HikvisionAudioClassifier:
         sample_rate: int,
         model_source: str,
     ) -> dict[str, Any] | None:
+        with self._inference_lock:
+            return self._classify_clip_yamnet_locked(clip, sample_rate, model_source)
+
+    def _classify_clip_yamnet_locked(self, clip, sample_rate, model_source):
         runtime = self._ensure_yamnet_runtime(model_source)
         waveform = self._prepare_waveform(runtime.np, clip, sample_rate)
         if waveform is None:
@@ -212,7 +220,7 @@ class HikvisionAudioClassifier:
         }
 
     def _ensure_yamnet_runtime(self, model_source: str) -> _YamnetRuntime:
-        if self._runtime is not None:
+        if self._runtime is not None and self._runtime_source == model_source:
             return self._runtime
 
         np = importlib.import_module("numpy")
@@ -230,6 +238,7 @@ class HikvisionAudioClassifier:
                     class_names.append(name)
 
         self._runtime = _YamnetRuntime(tf=tf, np=np, model=model, class_names=class_names)
+        self._runtime_source = model_source
         self._load_error = None
         return self._runtime
 

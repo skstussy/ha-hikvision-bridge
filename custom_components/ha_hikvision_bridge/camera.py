@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from aiohttp import ClientError
 from homeassistant.components.camera import Camera, CameraEntityFeature
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
 from .const import (
     DEFAULT_STREAM_MODE,
@@ -14,22 +15,32 @@ from .const import (
     STREAM_MODE_WEBRTC,
     STREAM_MODE_WEBRTC_DIRECT,
 )
-from .helpers import build_camera_device_info, get_dvr_serial
+from .helpers import build_camera_device_info, get_dvr_serial, register_discovery
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]
     dvr_serial = get_dvr_serial(coordinator, entry)
+    register_discovery(
+        coordinator, entry, async_add_entities, lambda: _entities(coordinator, entry, dvr_serial)
+    )
+
+
+def _entities(coordinator, entry, dvr_serial):
     entities = [
         HikvisionCameraEntity(coordinator, dvr_serial, cam["id"])
         for cam in coordinator.data.get("cameras", [])
     ]
-    async_add_entities(entities)
+    return entities
 
 
 class HikvisionCameraEntity(CoordinatorEntity, Camera):
     _attr_supported_features = CameraEntityFeature.STREAM
-    use_stream_for_stills = True
+
+    @property
+    def use_stream_for_stills(self) -> bool:
+        """Use the JPEG endpoint when snapshot mode has no stream."""
+        return self._playback_active or self._stream_mode != STREAM_MODE_SNAPSHOT
 
     def __init__(self, coordinator, dvr_serial, cam_id):
         CoordinatorEntity.__init__(self, coordinator)
@@ -40,6 +51,7 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
         self._attr_name = None
         self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{self._cam_id}"
         self._stream_mode = DEFAULT_STREAM_MODE
+        self._playback_generation = 0
         self._playback_uri = None
         self._playback_active = False
         self._playback_requested_time = None
@@ -49,11 +61,7 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
 
     def _cam(self):
         return next(
-            (
-                c
-                for c in self.coordinator.data.get("cameras", [])
-                if str(c["id"]) == self._cam_id
-            ),
+            (c for c in self.coordinator.data.get("cameras", []) if str(c["id"]) == self._cam_id),
             {},
         )
 
@@ -81,11 +89,18 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
 
     @property
     def available(self):
-        return bool(self._cam().get("online", True))
+        cam = self._cam()
+        # Unknown connectivity still permits opening a discovered stream.
+        return (
+            self.coordinator.last_update_success
+            and bool(self.coordinator.media_camera(self._cam_id))
+            and bool(cam.get("stream_id"))
+            and cam.get("online") is not False
+        )
 
     @property
     def is_streaming(self):
-        return self.available and bool(self._stream().get("rtsp_url"))
+        return self.available and self.stream is not None and bool(self._current_source())
 
     @property
     def device_info(self):
@@ -96,8 +111,7 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
         cam = self._cam()
         stream = self._stream()
         profiles = self._stream_profiles()
-        rtsp_url = stream.get("rtsp_url") or cam.get("rtsp_url")
-        direct_rtsp_url = stream.get("rtsp_direct_url") or cam.get("rtsp_direct_url")
+        storage = self.coordinator.data.get("storage", {})
         active_video_method = (
             "Snapshot"
             if self._stream_mode == STREAM_MODE_SNAPSHOT
@@ -110,11 +124,15 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
             else "WebRTC"
         )
         return {
+            "entry_id": self.coordinator.entry.entry_id,
             "channel": self._cam_id,
+            "identity_revision": cam.get("identity_revision"),
             "stream_id": stream.get("stream_id"),
             "stream_name": stream.get("stream_name"),
             "stream_profile": self.coordinator.get_selected_stream_profile(self._cam_id),
-            "stream_profile_label": "Main-stream" if self.coordinator.get_selected_stream_profile(self._cam_id) == "main" else "Sub-stream",
+            "stream_profile_label": "Main-stream"
+            if self.coordinator.get_selected_stream_profile(self._cam_id) == "main"
+            else "Sub-stream",
             "available_stream_profiles": sorted(list(profiles.keys())),
             "main_stream_id": self._profile_stream_id(profiles.get("main")),
             "sub_stream_id": self._profile_stream_id(profiles.get("sub")),
@@ -129,11 +147,9 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
             "ptz_proxy_momentary_supported": cam.get("ptz_proxy_momentary_supported"),
             "ptz_proxy_continuous_supported": cam.get("ptz_proxy_continuous_supported"),
             "ptz_unsupported_reason": cam.get("ptz_unsupported_reason"),
-            "rtsp_url": rtsp_url,
-            "rtsp_direct_url": direct_rtsp_url,
-            "webrtc_url": direct_rtsp_url or rtsp_url,
             "card_visible": cam.get("card_visible"),
             "online": cam.get("online"),
+            "identity_uncertain": cam.get("identity_uncertain", False),
             "stream_mode": self._stream_mode,
             "video_method": active_video_method,
             "stream_transport": stream.get("transport"),
@@ -145,20 +161,23 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
             "stream_max_frame_rate": stream.get("max_frame_rate"),
             "stream_audio_codec": stream.get("audio_codec"),
             "playback_active": self._playback_active,
-            "playback_uri": self._playback_uri,
             "playback_requested_time": self._playback_requested_time,
             "playback_error": self._playback_error,
             "playback_clip_start_time": self._playback_clip_start_time,
             "playback_clip_end_time": self._playback_clip_end_time,
-            "playback_debug": self.coordinator.get_playback_debug(self._cam_id),
             "playback_state_label": "playback" if self._playback_active and self._playback_uri else "live",
-            "playback_supported": cam.get("playback_supported", False),
-            "storage_present": cam.get("storage_present", False),
-            "storage_info_supported": cam.get("storage_info_supported", False),
-            "storage_hdd_caps_supported": cam.get("storage_hdd_caps_supported", False),
+            "playback_supported": storage.get("playback_supported", False),
+            "storage_present": storage.get("storage_present", False),
+            "storage_info_supported": storage.get("storage_info_supported", False),
+            "storage_hdd_caps_supported": storage.get("storage_hdd_caps_supported", False),
         }
 
     async def stream_source(self):
+        return self._current_source()
+
+    def _current_source(self):
+        if not self.coordinator.media_camera(self._cam_id).get("stream_id"):
+            return None
         stream = self._stream()
         cam = self._cam()
         rtsp_url = stream.get("rtsp_url") or cam.get("rtsp_url")
@@ -174,14 +193,7 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
     async def async_camera_image(self, width=None, height=None):
         try:
             return await self.coordinator.snapshot_image(self._cam_id)
-        except Exception:
-            session = async_get_clientsession(self.hass)
-            url = self._cam().get("snapshot") or self._cam().get("snapshot_url")
-            if not url:
-                return None
-            async with session.get(url) as resp:
-                if resp.status == 200:
-                    return await resp.read()
+        except (TimeoutError, ClientError, UpdateFailed):
             return None
 
     async def async_added_to_hass(self):
@@ -191,33 +203,98 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
         self.coordinator.entities[self.entity_id] = self
 
     async def async_will_remove_from_hass(self):
+        self.reset_playback()
+        if self.coordinator.entry_state == "unloading" and self.stream is not None:
+            # Entry shutdown drains these even after the entity is gone.
+            self.detach_stream()
         await super().async_will_remove_from_hass()
         entities = getattr(self.coordinator, "entities", {})
         entities.pop(self.entity_id, None)
 
-    def set_stream_mode(self, mode):
-        if mode in (STREAM_MODE_WEBRTC, STREAM_MODE_WEBRTC_DIRECT, STREAM_MODE_RTSP, STREAM_MODE_RTSP_DIRECT, STREAM_MODE_SNAPSHOT):
+    @callback
+    def _handle_coordinator_update(self):
+        self._update_stream_source()
+        super()._handle_coordinator_update()
+
+    def detach_stream(self):
+        previous, self.stream = self.stream, None
+        settings = getattr(previous, "dynamic_stream_settings", None)
+        if settings is not None:
+            # Core otherwise keeps the detached decode worker alive.
+            settings.preload_stream = False
+        self.coordinator.track_stream_stop(self._cam_id, previous)
+
+    def _update_stream_source(self):
+        # Alarm notifications still run during unload. Losing command access
+        # temporarily is not the same as losing the camera or its identity.
+        decision = getattr(self.coordinator, "unload_decision", None)
+        if self.coordinator.entry_state == "unloading" and decision and not decision.is_set():
+            camera = self.coordinator.observed_camera(self._cam_id)
+            if camera.get("stream_id") and not camera.get("identity_uncertain"):
+                return
+        if not self.coordinator.media_camera(self._cam_id).get("stream_id"):
+            # Invalidate pending seeks even if HA has no stream worker attached.
+            self.reset_playback()
+        if self.stream is None:
+            return
+        source = self._current_source()
+        if source is None:
+            self.detach_stream()
+            self.hass.async_create_task(self.coordinator.async_stop_detached_streams(channels={self._cam_id}))
+        elif self.stream.source != source:
+            self.stream.update_source(source)
+
+    async def _apply_source(self):
+        if self.stream is not None and self._current_source() is None:
+            self.detach_stream()
+            await self.coordinator.async_stop_detached_streams(channels={self._cam_id})
+        else:
+            self._update_stream_source()
+        self.async_write_ha_state()
+
+    async def set_stream_mode(self, mode):
+        if mode in (
+            STREAM_MODE_WEBRTC,
+            STREAM_MODE_WEBRTC_DIRECT,
+            STREAM_MODE_RTSP,
+            STREAM_MODE_RTSP_DIRECT,
+            STREAM_MODE_SNAPSHOT,
+        ):
+            self.reset_playback()
             self._stream_mode = mode
-            self.async_write_ha_state()
+            await self._apply_source()
 
     def set_stream_profile(self, profile):
         self.coordinator.set_stream_profile(self._cam_id, profile)
         self.async_write_ha_state()
 
-    def start_playback(self, playback_uri, requested_time=None, error=None, clip_start_time=None, clip_end_time=None):
+    async def start_playback(
+        self, playback_uri, requested_time=None, error=None, clip_start_time=None, clip_end_time=None
+    ):
         self._playback_uri = playback_uri
         self._playback_requested_time = requested_time
         self._playback_error = error
         self._playback_clip_start_time = clip_start_time
         self._playback_clip_end_time = clip_end_time
         self._playback_active = bool(playback_uri)
-        self.async_write_ha_state()
+        await self._apply_source()
 
-    def stop_playback(self):
+    def begin_seek(self):
+        self._playback_generation += 1
+        return self._playback_generation
+
+    def seek_is_current(self, generation):
+        return self._playback_generation == generation
+
+    def reset_playback(self):
+        self._playback_generation += 1
         self._playback_uri = None
         self._playback_active = False
         self._playback_requested_time = None
         self._playback_error = None
         self._playback_clip_start_time = None
         self._playback_clip_end_time = None
-        self.async_write_ha_state()
+
+    async def stop_playback(self):
+        self.reset_playback()
+        await self._apply_source()

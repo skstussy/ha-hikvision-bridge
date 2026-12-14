@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Add Hikvision recorder",
-        "description": "Enter the recorder connection settings used by Home Assistant to reach the Hikvision NVR or DVR. Use a local IP address or DNS name reachable from Home Assistant. Leave Verify SSL disabled when the recorder uses a self-signed certificate. Use an HTTPS port only when HTTPS is enabled on the recorder. PTZ control uses PTZCtrlProxy momentary commands through the recorder.",
+        "description": "Enter the recorder connection settings used by Home Assistant to reach the Hikvision NVR or DVR. Use a local IP address or DNS name reachable from Home Assistant. Keep certificate verification enabled unless you explicitly trust a local recorder with a self-signed certificate. Use an HTTPS port only when HTTPS is enabled on the recorder. PTZ control uses PTZCtrlProxy momentary commands through the recorder.",
         "data": {
           "host": "Host or IP address",
           "port": "Port",
@@ -17,6 +17,7 @@
         "title": "Reconfigure Hikvision recorder",
         "description": "Update the recorder connection settings without removing the integration entry. Use this when the host, port, protocol, or credentials have changed. Keep the same recorder reachable from Home Assistant.",
         "data": {
+          "recorder_serial": "Original recorder serial number",
           "host": "Host or IP address",
           "port": "Port",
           "username": "Username",
@@ -27,18 +28,28 @@
       }
     },
     "error": {
+      "identity_unverified": "The old address is unavailable and no recorder identity is saved. Enter the original recorder serial number from its label or your installation records.",
       "cannot_connect": "Unable to connect to the recorder or complete Hikvision digest authentication.",
       "already_configured": "Another entry already uses this host and port."
+    },
+    "abort": {
+      "wrong_recorder": "The recorder serial number does not match the original recorder.",
+      "already_configured": "The recorder or address is already in use.",
+      "reload_failed": "Recorder settings were saved, but Home Assistant could not reload the integration. Check the logs and the entry status before using the new settings.",
+      "reconfigure_successful": "Recorder updated."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Debug options",
-        "description": "Enable targeted debug categories for troubleshooting. Use a comma-separated list. Example: playback, isapi, websocket.",
+        "title": "Diagnostics and trusted runtimes",
+        "description": "Enter only trusted executable and model locations. Leave blank for the defaults. Saving changes reloads the integration.",
         "data": {
           "debug_enabled": "Enable debug logging",
-          "debug_categories": "Debug categories"
+          "debug_categories": "Debug categories",
+          "ffmpeg_path": "Trusted FFmpeg executable",
+          "model_source": "Trusted video model",
+          "classifier_model_source": "Trusted audio model"
         }
       }
     }

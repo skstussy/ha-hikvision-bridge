@@ -1,0 +1,52 @@
+name: Unit tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -r requirements-test.txt
+      - run: python -m pip install ruff==0.14.8
+      - run: python -m ruff check custom_components tests review_checks.py followup_checks.py consolidated_checks.py review_59_checks.py review_67_checks.py review_73_checks.py review_85_checks.py review_98_checks.py review_113_checks.py
+      - run: python -m unittest discover -s tests -v
+      - run: python review_checks.py
+      - run: python followup_checks.py
+      - run: python consolidated_checks.py
+      - run: python review_59_checks.py
+      - run: python review_67_checks.py
+      - run: python review_73_checks.py
+      - run: python review_85_checks.py
+      - run: python review_98_checks.py
+      - run: python review_113_checks.py
+      - run: python -m compileall -q custom_components
+
+  prerelease:
+    needs: unit
+    if: >-
+      github.event_name == 'push' && github.repository == 'skstussy/ha-hikvision-bridge' &&
+      github.ref == 'refs/heads/main' && github.event.before == '3d424025d03d223e46e5ba09488eeda1c24f0491'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish 1.2.0b1 from the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create 1.2.0b1 --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'HA Hikvision Bridge 1.2.0b1' \
+            --notes-file docs/release-notes-1.2.0b1.md

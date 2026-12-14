@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+import xml.etree.ElementTree as ET
 
 import voluptuous as vol
+from aiohttp import ClientError
 from homeassistant import config_entries
+from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -14,8 +17,8 @@ from .const import (
     CONF_PASSWORD,
     CONF_PORT,
     CONF_PTZ_CONTROL_PATH,
-    CONF_USERNAME,
     CONF_USE_HTTPS,
+    CONF_USERNAME,
     CONF_VERIFY_SSL,
     DEFAULT_DEBUG_CATEGORIES,
     DEFAULT_PORT_HTTP,
@@ -25,8 +28,7 @@ from .const import (
     DOMAIN,
 )
 from .digest import DigestAuth
-
-_LOGGER = logging.getLogger(__name__)
+from .helpers import registered_recorder_serial, safe_find_text, url_host
 
 
 def _normalize_categories(raw_value) -> list[str]:
@@ -48,7 +50,7 @@ def _build_connection_schema(defaults: dict | None = None) -> vol.Schema:
     )
     schema_dict = {
         vol.Required(CONF_HOST, default=defaults.get(CONF_HOST, "")): str,
-        vol.Required(CONF_PORT, default=default_port): int,
+        vol.Required(CONF_PORT, default=default_port): vol.All(int, vol.Range(min=1, max=65535)),
         vol.Required(CONF_USERNAME, default=defaults.get(CONF_USERNAME, "")): str,
         vol.Required(CONF_PASSWORD, default=defaults.get(CONF_PASSWORD, "")): str,
         vol.Optional(CONF_USE_HTTPS, default=use_https_default): bool,
@@ -64,19 +66,23 @@ class HikvisionFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     @staticmethod
+    @callback
     def async_get_options_flow(config_entry):
-        return HikvisionOptionsFlow(config_entry)
+        return HikvisionOptionsFlow()
 
     async def async_step_user(self, user_input=None):
         errors = {}
         if user_input is not None:
-            ok = await self._test_connection(user_input)
-            if ok:
+            serial = await self._test_connection(user_input)
+            if serial:
+                if any(e.data.get("recorder_serial") == serial for e in self._async_current_entries()):
+                    return self.async_abort(reason="already_configured")
                 await self.async_set_unique_id(
-                    f"{user_input[CONF_HOST]}:{user_input[CONF_PORT]}"
+                    f"{url_host(user_input[CONF_HOST]).lower()}:{user_input[CONF_PORT]}"
                 )
                 self._abort_if_unique_id_configured()
                 connection_data = {
+                    "recorder_serial": serial,
                     CONF_HOST: user_input[CONF_HOST],
                     CONF_PORT: user_input[CONF_PORT],
                     CONF_USERNAME: user_input[CONF_USERNAME],
@@ -97,6 +103,10 @@ class HikvisionFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    def _registered_serial(self, entry):
+        devices = dr.async_entries_for_config_entry(dr.async_get(self.hass), entry.entry_id)
+        return registered_recorder_serial(devices, entry)
+
     async def async_step_reconfigure(self, user_input=None):
         entry = self._get_reconfigure_entry()
         errors = {}
@@ -110,19 +120,58 @@ class HikvisionFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_USE_HTTPS: user_input[CONF_USE_HTTPS],
                 CONF_VERIFY_SSL: user_input[CONF_VERIFY_SSL],
             }
-            ok = await self._test_connection(connection_input)
-            if ok:
+            serial = await self._test_connection(connection_input)
+            if serial:
+                active = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
+                previous = entry.data.get("recorder_serial")
+                if not previous and active and active.data:
+                    previous = active.data.get("nvr", {}).get("serial_number")
+                if not previous:
+                    try:
+                        previous = self._registered_serial(entry)
+                    except ValueError:
+                        return self.async_abort(reason="wrong_recorder")
+                if not previous:
+                    old = _build_connection_schema(dict(entry.data))({})
+                    # Querying the candidate twice is not independent evidence.
+                    if url_host(old[CONF_HOST]).lower() != url_host(connection_input[CONF_HOST]).lower():
+                        previous = await self._test_connection(old)
+                if not previous:
+                    # Ask for independent evidence without revealing the new device's serial.
+                    previous = user_input.get("recorder_serial", "").strip()
+                    if not previous:
+                        return self.async_show_form(
+                            step_id="reconfigure",
+                            data_schema=_build_connection_schema(connection_input).extend(
+                                {vol.Required("recorder_serial"): str}
+                            ),
+                            errors={"base": "identity_unverified"},
+                        )
+                if serial != previous:
+                    return self.async_abort(reason="wrong_recorder")
+                uid = f"{url_host(connection_input[CONF_HOST]).lower()}:{connection_input[CONF_PORT]}"
+                if any(
+                    e.entry_id != entry.entry_id
+                    and (e.unique_id == uid or e.data.get("recorder_serial") == serial)
+                    for e in self._async_current_entries()
+                ):
+                    return self.async_abort(reason="already_configured")
+                connection_input["recorder_serial"] = serial
                 self.hass.config_entries.async_update_entry(
                     entry,
                     data=connection_input,
+                    unique_id=uid,
                     options={
-                        key: value
-                        for key, value in entry.options.items()
-                        if key != CONF_PTZ_CONTROL_PATH
+                        key: value for key, value in entry.options.items() if key != CONF_PTZ_CONTROL_PATH
                     },
                     title=f"Hikvision DVR ({user_input[CONF_HOST]})",
                 )
-                await self.hass.config_entries.async_reload(entry.entry_id)
+                try:
+                    loaded = await self.hass.config_entries.async_reload(entry.entry_id)
+                except Exception:
+                    return self.async_abort(reason="reload_failed")
+                if not loaded:
+                    return self.async_abort(reason="reload_failed")
                 return self.async_abort(reason="reconfigure_successful")
             errors["base"] = "cannot_connect"
         defaults = dict(entry.data)
@@ -137,75 +186,59 @@ class HikvisionFlow(config_entries.ConfigFlow, domain=DOMAIN):
         digest = DigestAuth(data[CONF_USERNAME], data[CONF_PASSWORD])
         scheme = "https" if data[CONF_USE_HTTPS] else "http"
         path = "/ISAPI/System/deviceInfo?JumpChildDev=true"
-        url = f"{scheme}://{data[CONF_HOST]}:{data[CONF_PORT]}{path}"
+        url = f"{scheme}://{url_host(data[CONF_HOST])}:{data[CONF_PORT]}{path}"
         headers = {"Content-Type": "application/xml"}
 
         try:
-            _LOGGER.debug("Testing Hikvision connection to %s", url)
-            resp = await asyncio.wait_for(
-                session.get(url, headers=headers, ssl=data[CONF_VERIFY_SSL]),
-                timeout=10,
-            )
-            if resp.status == 401:
-                www_auth = resp.headers.get("WWW-Authenticate", "")
-                if not www_auth:
-                    return False
-                digest.parse(www_auth)
-                headers["Authorization"] = digest.build("GET", path)
-                resp.release()
-                resp = await asyncio.wait_for(
-                    session.get(url, headers=headers, ssl=data[CONF_VERIFY_SSL]),
-                    timeout=10,
-                )
-            body = await resp.text()
-            if resp.status != 200:
-                _LOGGER.error(
-                    "Config flow test failed. URL=%s Status=%s Body=%s",
-                    url,
-                    resp.status,
-                    body,
-                )
-                return False
-            return True
-        except asyncio.TimeoutError:
-            _LOGGER.error("Timeout connecting to %s", url)
-            return False
-        except Exception as err:
-            _LOGGER.exception("Unexpected error testing %s: %s", url, err)
-            return False
+            async with asyncio.timeout(15):
+                for attempt in range(2):
+                    async with session.get(
+                        url, headers=headers, ssl=data[CONF_VERIFY_SSL], allow_redirects=False
+                    ) as response:
+                        if response.status == 401 and attempt == 0:
+                            digest.parse(response.headers.get("WWW-Authenticate", ""))
+                            headers["Authorization"] = digest.build("GET", path)
+                            continue
+                        if response.status != 200 or "Authorization" not in headers:
+                            return None
+                        xml = ET.fromstring(await response.read())
+                        if xml.tag.split("}")[-1] != "DeviceInfo":
+                            return None
+                        return safe_find_text(xml, "serialNumber")
+        except (ClientError, TimeoutError, ValueError, ET.ParseError):
+            return None
+        return None
 
 
-class HikvisionOptionsFlow(config_entries.OptionsFlow):
-    def __init__(self, config_entry):
-        self.config_entry = config_entry
-
+class HikvisionOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input=None):
         if user_input is not None:
-            categories = _normalize_categories(
-                user_input.get(CONF_DEBUG_CATEGORIES, "")
-            )
+            categories = _normalize_categories(user_input.get(CONF_DEBUG_CATEGORIES, ""))
             return self.async_create_entry(
                 title="",
                 data={
-                    CONF_DEBUG_ENABLED: bool(
-                        user_input.get(CONF_DEBUG_ENABLED, False)
-                    ),
+                    **self.config_entry.options,
+                    **{
+                        field: user_input.get(field, self.config_entry.options.get(field, "")).strip()
+                        for field in ("ffmpeg_path", "model_source", "classifier_model_source")
+                    },
+                    CONF_DEBUG_ENABLED: bool(user_input.get(CONF_DEBUG_ENABLED, False)),
                     CONF_DEBUG_CATEGORIES: categories,
                 },
             )
 
         current_categories = _normalize_categories(
-            self.config_entry.options.get(
-                CONF_DEBUG_CATEGORIES, list(DEFAULT_DEBUG_CATEGORIES)
-            )
+            self.config_entry.options.get(CONF_DEBUG_CATEGORIES, list(DEFAULT_DEBUG_CATEGORIES))
         ) or list(DEFAULT_DEBUG_CATEGORIES)
         schema = vol.Schema(
             {
+                **{
+                    vol.Optional(field, default=self.config_entry.options.get(field, "")): str
+                    for field in ("ffmpeg_path", "model_source", "classifier_model_source")
+                },
                 vol.Optional(
                     CONF_DEBUG_ENABLED,
-                    default=self.config_entry.options.get(
-                        CONF_DEBUG_ENABLED, False
-                    ),
+                    default=self.config_entry.options.get(CONF_DEBUG_ENABLED, False),
                 ): bool,
                 vol.Optional(
                     CONF_DEBUG_CATEGORIES,

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from io import BytesIO
 import importlib
+from io import BytesIO
+from threading import Lock
 from typing import Any
 
 
@@ -11,6 +12,8 @@ class HikvisionVideoClassifier:
         self._model = None
         self._model_source: str | None = None
         self._load_error: str | None = None
+        # Executor jobs from different cameras may overlap, even after cancellation.
+        self._inference_lock = Lock()
 
     async def classify_image(
         self,
@@ -59,16 +62,44 @@ class HikvisionVideoClassifier:
         device: str | None,
         target_labels: list[str],
     ) -> dict[str, Any] | None:
+        with self._inference_lock:
+            return self._classify_image_locked(
+                image_bytes,
+                model_source,
+                confidence,
+                image_size,
+                max_detections,
+                device,
+                target_labels,
+            )
+
+    def _classify_image_locked(
+        self,
+        image_bytes,
+        model_source,
+        confidence,
+        image_size,
+        max_detections,
+        device,
+        target_labels,
+    ) -> dict[str, Any]:
         model = self._ensure_model(model_source)
         pil_image = self._load_pil_image(image_bytes)
         target_set = {str(item).strip().lower() for item in target_labels if str(item).strip()}
 
         kwargs: dict[str, Any] = {
-            "conf": float(confidence or 0.45),
+            "conf": float(confidence),
             "imgsz": int(image_size or 640),
             "max_det": int(max_detections or 10),
             "verbose": False,
         }
+        names = getattr(model, "names", None)
+        if target_set and isinstance(names, (dict, list, tuple)):
+            items = names.items() if isinstance(names, dict) else enumerate(names)
+            kwargs["classes"] = [int(k) for k, v in items if str(v).strip().lower() in target_set]
+        elif target_set:
+            # Older wrappers may only expose names on prediction results.
+            kwargs.pop("max_det")
         if device not in {None, "", "auto"}:
             kwargs["device"] = device
 
@@ -118,7 +149,14 @@ class HikvisionVideoClassifier:
     def _ensure_model(self, model_source: str):
         if self._model is not None and self._model_source == model_source:
             return self._model
-        ultralytics = importlib.import_module("ultralytics")
+        try:
+            ultralytics = importlib.import_module("ultralytics")
+        except ImportError as err:
+            raise RuntimeError(
+                "Video AI requires an optional Ultralytics runtime in the Home "
+                "Assistant Python environment; HACS does not install it. "
+                "See README.md: Optional AI runtime. Import failed: " + str(err)
+            ) from err
         self._model = ultralytics.YOLO(model_source)
         self._model_source = model_source
         self._load_error = None
@@ -126,4 +164,5 @@ class HikvisionVideoClassifier:
 
     def _load_pil_image(self, image_bytes: bytes):
         pil = importlib.import_module("PIL.Image")
-        return pil.open(BytesIO(image_bytes)).convert("RGB")
+        with pil.open(BytesIO(image_bytes)) as image:
+            return image.convert("RGB")

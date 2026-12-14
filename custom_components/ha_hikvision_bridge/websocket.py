@@ -1,33 +1,25 @@
 from __future__ import annotations
 
-from datetime import timedelta
-from urllib.parse import quote
-
 import voluptuous as vol
-
-from homeassistant.components.http.auth import async_sign_path
-from homeassistant.components.websocket_api import async_response, websocket_command
+from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.components.websocket_api import (
+    async_response,
+    require_admin,
+    websocket_command,
+)
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
 
 from .const import DOMAIN
 from .isapi_probe import async_run_probe, build_catalog_snapshot
 
 
-def _build_webrtc_result(hass: HomeAssistant, rtsp_url: str) -> dict:
-    """Build a signed WebRTC websocket response payload."""
-    unsigned_path = f"/api/webrtc/ws?url={quote(rtsp_url, safe='')}"
-    signed_path = async_sign_path(hass, unsigned_path, timedelta(seconds=30))
-    return {
-        "path": signed_path,
-        "debug": {
-            "unsigned_path": unsigned_path,
-            "expires_seconds": 30,
-        },
-    }
-
-
 def _iter_coordinators(hass: HomeAssistant, entry_id: str | None = None) -> list:
-    data = hass.data.get(DOMAIN, {})
+    data = {
+        key: coordinator
+        for key, coordinator in hass.data.get(DOMAIN, {}).items()
+        if getattr(coordinator, "entry_state", "ready") == "ready"
+    }
 
     if entry_id:
         coordinator = data.get(entry_id)
@@ -41,7 +33,9 @@ def _get_coordinator(hass: HomeAssistant, entry_id: str | None = None):
     return coordinators[0] if coordinators else None
 
 
-def _collect_debug_events(hass: HomeAssistant, entry_id: str | None, camera_id: str | None, limit: int) -> list[dict]:
+def _collect_debug_events(
+    hass: HomeAssistant, entry_id: str | None, camera_id: str | None, limit: int
+) -> list[dict]:
     """Collect recent backend debug events for one or more coordinators."""
     coordinators = _iter_coordinators(hass, entry_id=entry_id)
 
@@ -69,13 +63,21 @@ def _set_cached_probe_results(coordinator, results: dict) -> None:
 @websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/webrtc_url",
-        vol.Required("url"): str,
+        vol.Required("entity_id"): str,
     }
 )
 @async_response
 async def async_handle_webrtc_url(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Return a signed WebRTC websocket path for a source URL."""
-    connection.send_result(msg["id"], _build_webrtc_result(hass, msg["url"]))
+    """Select a native HA camera session without signing arbitrary URLs."""
+    identifier = msg["entity_id"]
+    if not connection.user or not connection.user.permissions.check_entity(identifier, POLICY_READ):
+        raise Unauthorized
+    for coordinator in _iter_coordinators(hass):
+        camera = getattr(coordinator, "entities", {}).get(identifier)
+        if camera is not None and camera.available:
+            connection.send_result(msg["id"], {"entity_id": identifier, "provider": "homeassistant"})
+            return
+    connection.send_error(msg["id"], "not_found", "Camera unavailable")
 
 
 @websocket_command(
@@ -86,6 +88,7 @@ async def async_handle_webrtc_url(hass: HomeAssistant, connection, msg: dict) ->
         vol.Optional("limit", default=150): int,
     }
 )
+@require_admin
 @async_response
 async def async_handle_get_debug_events(hass: HomeAssistant, connection, msg: dict) -> None:
     """Return recent backend debug events for one or more Hikvision coordinators."""
@@ -106,6 +109,7 @@ async def async_handle_get_debug_events(hass: HomeAssistant, connection, msg: di
         vol.Optional("limit", default=150): int,
     }
 )
+@require_admin
 @async_response
 async def async_subscribe_debug(hass: HomeAssistant, connection, msg: dict) -> None:
     """Subscribe to live backend debug events."""
@@ -120,11 +124,13 @@ async def async_subscribe_debug(hass: HomeAssistant, connection, msg: dict) -> N
         try:
             if camera_id and str(event.get("camera_id") or "") != str(camera_id):
                 return
-            connection.send_message({
-                "id": msg["id"],
-                "type": "event",
-                "event": event,
-            })
+            connection.send_message(
+                {
+                    "id": msg["id"],
+                    "type": "event",
+                    "event": event,
+                }
+            )
         except Exception:
             return
 
@@ -159,6 +165,7 @@ async def async_subscribe_debug(hass: HomeAssistant, connection, msg: dict) -> N
         vol.Optional("entry_id"): str,
     }
 )
+@require_admin
 @async_response
 async def async_handle_get_isapi_catalog(hass: HomeAssistant, connection, msg: dict) -> None:
     """Return the grouped ISAPI endpoint catalog for a coordinator."""
@@ -175,6 +182,7 @@ async def async_handle_get_isapi_catalog(hass: HomeAssistant, connection, msg: d
         vol.Optional("entry_id"): str,
     }
 )
+@require_admin
 @async_response
 async def async_handle_get_isapi_probe_results(hass: HomeAssistant, connection, msg: dict) -> None:
     """Return cached ISAPI probe results."""
@@ -183,7 +191,11 @@ async def async_handle_get_isapi_probe_results(hass: HomeAssistant, connection, 
         connection.send_error(msg["id"], "not_found", "No Hikvision coordinator was found")
         return
     results = _get_cached_probe_results(coordinator)
-    connection.send_result(msg["id"], results or {"generated_at": None, "groups": [], "totals": {}, "request_count": 0})
+    connection.send_result(
+        msg["id"],
+        results
+        or {"generated_at": None, "groups": [], "totals": {}, "request_count": 0, "endpoint_count": 0},
+    )
 
 
 @websocket_command(
@@ -195,6 +207,7 @@ async def async_handle_get_isapi_probe_results(hass: HomeAssistant, connection, 
         vol.Optional("max_endpoints", default=250): int,
     }
 )
+@require_admin
 @async_response
 async def async_handle_run_isapi_probe(hass: HomeAssistant, connection, msg: dict) -> None:
     """Run the grouped ISAPI endpoint probe and cache the results."""
@@ -212,7 +225,11 @@ async def async_handle_run_isapi_probe(hass: HomeAssistant, connection, msg: dic
             category="isapi",
             event="probe_started",
             message="Starting ISAPI endpoint probe",
-            context={"groups": groups, "include_dangerous": bool(msg.get("include_dangerous", True)), "max_endpoints": max_endpoints},
+            context={
+                "groups": groups,
+                "include_dangerous": bool(msg.get("include_dangerous", True)),
+                "max_endpoints": max_endpoints,
+            },
         )
 
     try:
@@ -241,7 +258,11 @@ async def async_handle_run_isapi_probe(hass: HomeAssistant, connection, msg: dic
             category="isapi",
             event="probe_completed",
             message="Completed ISAPI endpoint probe",
-            context={"totals": results.get("totals"), "request_count": results.get("request_count")},
+            context={
+                "totals": results.get("totals"),
+                "request_count": results.get("request_count"),
+                "endpoint_count": results.get("endpoint_count"),
+            },
         )
 
     connection.send_result(msg["id"], results)

@@ -7,6 +7,14 @@ ptz:
       description: DVR PTZ channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
+    speed:
+      name: Directional speed
+      required: false
+      example: 50
     pan:
       name: Pan
       description: Pan speed or direction value
@@ -32,6 +40,10 @@ goto_preset:
       description: DVR PTZ channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
     preset:
       name: Preset
       description: Preset number
@@ -40,13 +52,17 @@ goto_preset:
 
 focus:
   name: Focus
-  description: Adjust focus using the InputProxy focus endpoint.
+  description: Timed focus adjustment for 1 to 5000 milliseconds.
   fields:
     channel:
       name: Channel
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
     direction:
       name: Direction
       description: Use 1 for focus up or -1 for focus down
@@ -65,13 +81,17 @@ focus:
 
 iris:
   name: Iris
-  description: Adjust iris using the InputProxy iris endpoint.
+  description: Timed iris adjustment for 1 to 5000 milliseconds.
   fields:
     channel:
       name: Channel
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
     direction:
       name: Direction
       description: Use 1 for iris up or -1 for iris down
@@ -97,6 +117,14 @@ ptz_return_to_center:
       description: DVR PTZ channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
+    identity_revision:
+      name: Camera revision
+      description: Revision from the camera entity when the relative position was recorded. A mismatch cancels the correction.
+      required: false
     state:
       name: State
       description: Relative PTZ counter state such as pan, tilt, and zoom
@@ -130,6 +158,10 @@ zoom:
       description: DVR PTZ channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
     direction:
       name: Direction
       description: Use 1 for zoom in and -1 for zoom out
@@ -180,6 +212,10 @@ audio_enable:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
 
 audio_disable:
   name: Disable audio analytics
@@ -190,6 +226,10 @@ audio_disable:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
 
 audio_recalibrate:
   name: Recalibrate audio baseline
@@ -200,16 +240,26 @@ audio_recalibrate:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
 
 audio_capture_clip:
-  name: Capture audio clip
-  description: Capture the current buffered audio clip for diagnostics.
+  name: Summarize buffered audio
+  description: Return the channel, frames, samples, sample rate and duration in seconds. No audio is stored or returned.
+  response:
+    optional: true
   fields:
     channel:
       name: Channel
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
 
 audio_enable_classifier:
   name: Enable audio classifier
@@ -220,6 +270,10 @@ audio_enable_classifier:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
 
 audio_disable_classifier:
   name: Disable audio classifier
@@ -230,6 +284,10 @@ audio_disable_classifier:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
 
 audio_set_threshold:
   name: Set audio thresholds
@@ -240,6 +298,10 @@ audio_set_threshold:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
     abnormal_multiplier:
       name: Abnormal multiplier
       required: false
@@ -280,6 +342,15 @@ audio_ingest_samples:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
+    sample_format:
+      name: Sample format
+      description: Use pcm16, normalized, uint8 or auto. Auto treats all-integer batches as PCM16 and other batches as normalized.
+      required: false
+      example: pcm16
     samples:
       name: Samples
       description: List of PCM-like numeric samples. Values in ranges -1..1, -32768..32767, or 0..255 are accepted.
@@ -305,6 +376,10 @@ audio_start_stream:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
     profile:
       name: Profile
       description: Stream profile to tap. Use active, main, or sub.
@@ -312,7 +387,7 @@ audio_start_stream:
       example: active
     ffmpeg_path:
       name: FFmpeg path
-      description: ffmpeg binary path available to Home Assistant
+      description: Must match the trusted executable set in integration options.
       required: false
       example: ffmpeg
     sample_rate:
@@ -340,6 +415,10 @@ audio_stop_stream:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
 
 audio_apply_calibration:
   name: Apply audio calibration preset
@@ -350,6 +429,10 @@ audio_apply_calibration:
       description: Camera channel number
       required: true
       example: 1
+    entry_id:
+      name: Configuration entry ID
+      description: Required if the channel is present on multiple recorders.
+      required: false
     preset:
       name: Preset
       description: Calibration preset. Use quiet, balanced, or noisy.
@@ -363,9 +446,13 @@ video_enable:
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
 
 video_disable:
   name: Disable video sentinel
@@ -373,9 +460,13 @@ video_disable:
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
 
 video_enable_classifier:
   name: Enable video classifier
@@ -383,9 +474,13 @@ video_enable_classifier:
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
 
 video_disable_classifier:
   name: Disable video classifier
@@ -393,9 +488,13 @@ video_disable_classifier:
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
 
 video_set_threshold:
   name: Configure video sentinel
@@ -403,9 +502,13 @@ video_set_threshold:
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
     object_threshold:
       name: Object threshold
       required: false
@@ -420,10 +523,12 @@ video_set_threshold:
       example: 15
     cooldown_seconds:
       name: Cooldown
+      description: Minimum seconds between accepted events per camera. Zero emits every detection.
       required: false
       example: 10
     motion_gated:
       name: Motion gated
+      description: Use the slower idle interval without motion. False uses the frame interval continuously.
       required: false
       example: true
     image_size:
@@ -448,6 +553,7 @@ video_set_threshold:
       example: yolov8n.pt
     target_labels:
       name: Target labels
+      description: Omit to retain configured labels. An empty list accepts every model class.
       required: false
       example:
         - person
@@ -460,9 +566,13 @@ video_start_monitor:
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
     classifier:
       name: Enable classifier
       required: false
@@ -491,8 +601,14 @@ video_start_monitor:
       name: Idle interval
       required: false
       example: 15
+    cooldown_seconds:
+      name: Cooldown
+      description: Minimum seconds between accepted events per camera.
+      required: false
+      example: 10
     motion_gated:
       name: Motion gated
+      description: Use the slower idle interval without motion. False uses the frame interval continuously.
       required: false
       example: true
     image_size:
@@ -505,6 +621,7 @@ video_start_monitor:
       example: 10
     target_labels:
       name: Target labels
+      description: Omit to retain configured labels. An empty list accepts every model class.
       required: false
       example:
         - person
@@ -516,19 +633,27 @@ video_stop_monitor:
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
 
 video_analyze_snapshot:
   name: Analyze current snapshot
-  description: Fetch a fresh camera snapshot and run one video detection cycle immediately.
+  description: Fetch a fresh camera snapshot and analyze it immediately. Classifier false disables classification and skips the snapshot. Accepted events respect the configured cooldown.
   fields:
     channel:
       name: Channel
-      description: Camera channel number
+      description: Camera channel number as a string
       required: true
-      example: 1
+      example: "1"
+    entry_id:
+      name: Configuration entry ID
+      description: Specify this when more than one recorder is configured.
+      required: false
     classifier:
       name: Enable classifier
       required: false
@@ -537,3 +662,33 @@ video_analyze_snapshot:
       name: Motion active hint
       required: false
       example: false
+
+set_stream_mode:
+  name: Set stream mode
+  description: Change the live source for one camera.
+  fields:
+    entity_id:
+      name: Camera entity
+      required: true
+      example: camera.front_yard
+    mode:
+      name: Mode
+      required: true
+      selector:
+        select:
+          options: [rtsp, rtsp_direct, webrtc, webrtc_direct, snapshot]
+
+set_stream_profile:
+  name: Set stream profile
+  description: Select an enabled stream on one camera.
+  fields:
+    entity_id:
+      name: Camera entity
+      required: true
+      example: camera.front_yard
+    profile:
+      name: Profile
+      required: true
+      selector:
+        select:
+          options: [main, sub]

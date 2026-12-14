@@ -10,13 +10,24 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .helpers import build_camera_device_info, build_nvr_device_info, get_dvr_serial
+from .helpers import (
+    build_camera_device_info,
+    build_nvr_device_info,
+    get_dvr_serial,
+    register_discovery,
+)
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
     dvr_serial = get_dvr_serial(coordinator, entry)
 
+    register_discovery(
+        coordinator, entry, async_add_entities, lambda: _entities(coordinator, entry, dvr_serial)
+    )
+
+
+def _entities(coordinator, entry, dvr_serial):
     entities: list[BinarySensorEntity] = [
         HikvisionNVROnlineBinary(coordinator, entry, dvr_serial),
         HikvisionNVRAlarmStreamBinary(coordinator, entry, dvr_serial),
@@ -36,24 +47,14 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
                 HikvisionCameraLineCrossingBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraTamperBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioEnabledBinary(coordinator, dvr_serial, cam_id),
-                HikvisionCameraAudioClassifierEnabledBinary(
-                    coordinator, dvr_serial, cam_id
-                ),
+                HikvisionCameraAudioClassifierEnabledBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioAbnormalBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioSilenceBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioClippingBinary(coordinator, dvr_serial, cam_id),
-                HikvisionCameraAudioVoiceDetectedBinary(
-                    coordinator, dvr_serial, cam_id
-                ),
-                HikvisionCameraAudioGunshotDetectedBinary(
-                    coordinator, dvr_serial, cam_id
-                ),
-                HikvisionCameraAudioImpactDetectedBinary(
-                    coordinator, dvr_serial, cam_id
-                ),
-                HikvisionCameraAudioScreamDetectedBinary(
-                    coordinator, dvr_serial, cam_id
-                ),
+                HikvisionCameraAudioVoiceDetectedBinary(coordinator, dvr_serial, cam_id),
+                HikvisionCameraAudioGunshotDetectedBinary(coordinator, dvr_serial, cam_id),
+                HikvisionCameraAudioImpactDetectedBinary(coordinator, dvr_serial, cam_id),
+                HikvisionCameraAudioScreamDetectedBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioShoutDetectedBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraVideoEnabledBinary(coordinator, dvr_serial, cam_id),
                 HikvisionCameraVideoClassifierEnabledBinary(coordinator, dvr_serial, cam_id),
@@ -65,13 +66,9 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
         )
 
     for alarm_input in coordinator.data.get("alarm_inputs", []):
-        entities.append(
-            HikvisionNVRAlarmInputBinary(
-                coordinator, entry, dvr_serial, alarm_input["id"]
-            )
-        )
+        entities.append(HikvisionNVRAlarmInputBinary(coordinator, entry, dvr_serial, alarm_input["id"]))
 
-    async_add_entities(entities)
+    return entities
 
 
 class BaseCameraBinary(CoordinatorEntity, BinarySensorEntity):
@@ -110,7 +107,7 @@ class BaseCameraBinary(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        return bool(self._cam())
+        return self.coordinator.last_update_success and bool(self._cam())
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -120,6 +117,7 @@ class BaseCameraBinary(CoordinatorEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         cam = self._cam()
         return {
+            "entry_id": self.coordinator.entry.entry_id,
             "channel": cam.get("id"),
             "online": cam.get("online"),
             "card_visible": cam.get("card_visible"),
@@ -139,6 +137,16 @@ class BaseCameraBinary(CoordinatorEntity, BinarySensorEntity):
 
 class BaseCameraAlarmBinary(BaseCameraBinary):
     _alarm_prefix: str | None = None
+
+    @property
+    def available(self):
+        states = self._alarm_states()
+        return (
+            super().available
+            and states.get("stream_connected", False)
+            and (self._alarm_prefix != "motion" or self._cam().get("online") is not False)
+            and f"{self._alarm_prefix}_{self._cam_id}" in states
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -185,9 +193,7 @@ class HikvisionCameraAudioLabelBinary(BaseCameraBinary):
         super().__init__(coordinator, dvr_serial, cam_id)
         self._label = label
         self._attr_name = name
-        self._attr_unique_id = (
-            f"hikvision_{dvr_serial}_camera_{cam_id}_{label}_detected"
-        )
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_{label}_detected"
 
     @property
     def is_on(self) -> bool:
@@ -195,7 +201,11 @@ class HikvisionCameraAudioLabelBinary(BaseCameraBinary):
         label = state.get("classifier_label")
         confidence = float(state.get("classifier_confidence") or 0.0)
         threshold = float(self._audio_config().get("classifier_threshold") or 0.0)
-        return label == self._label and confidence >= threshold
+        return (
+            bool(state.get("enabled") and state.get("classifier_current"))
+            and label == self._label
+            and confidence >= threshold
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -206,9 +216,7 @@ class HikvisionCameraAudioLabelBinary(BaseCameraBinary):
                 "classifier_target_label": self._label,
                 "classifier_label": state.get("classifier_label"),
                 "classifier_confidence": state.get("classifier_confidence"),
-                "classifier_threshold": self._audio_config().get(
-                    "classifier_threshold"
-                ),
+                "classifier_threshold": self._audio_config().get("classifier_threshold"),
             }
         )
         return attrs
@@ -226,7 +234,7 @@ class BaseCameraVideoBinary(BaseCameraBinary):
         super().__init__(coordinator, dvr_serial, cam_id)
         self._video_key = key
         self._attr_name = name
-        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_{key}"
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_video_{key}"
 
     @property
     def is_on(self) -> bool:
@@ -257,7 +265,9 @@ class HikvisionCameraVideoLabelBinary(BaseCameraBinary):
     @property
     def is_on(self) -> bool:
         state = self._video_state()
-        labels = {str(label).strip().lower() for label in state.get("detected_labels", []) if str(label).strip()}
+        labels = {
+            str(label).strip().lower() for label in state.get("detected_labels", []) if str(label).strip()
+        }
         return bool(self._labels & labels)
 
     @property
@@ -278,7 +288,11 @@ class HikvisionCameraOnlineBinary(BaseCameraBinary):
 
     @property
     def is_on(self) -> bool:
-        return bool(self._cam().get("online"))
+        return self.available and self._cam().get("online") is True
+
+    @property
+    def available(self):
+        return super().available and self._cam().get("online") is not None
 
 
 class HikvisionCameraPTZBinary(BaseCameraBinary):
@@ -312,9 +326,7 @@ class HikvisionCameraVideoLossBinary(BaseCameraAlarmBinary):
     def __init__(self, coordinator, dvr_serial: str, cam_id: str | int) -> None:
         super().__init__(coordinator, dvr_serial, cam_id)
         self._attr_name = "Video Loss Alarm"
-        self._attr_unique_id = (
-            f"hikvision_{dvr_serial}_camera_{cam_id}_video_loss_alarm"
-        )
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_video_loss_alarm"
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
 
     @property
@@ -328,9 +340,7 @@ class HikvisionCameraIntrusionBinary(BaseCameraAlarmBinary):
     def __init__(self, coordinator, dvr_serial: str, cam_id: str | int) -> None:
         super().__init__(coordinator, dvr_serial, cam_id)
         self._attr_name = "Intrusion Alarm"
-        self._attr_unique_id = (
-            f"hikvision_{dvr_serial}_camera_{cam_id}_intrusion_alarm"
-        )
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_intrusion_alarm"
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
 
     @property
@@ -344,9 +354,7 @@ class HikvisionCameraLineCrossingBinary(BaseCameraAlarmBinary):
     def __init__(self, coordinator, dvr_serial: str, cam_id: str | int) -> None:
         super().__init__(coordinator, dvr_serial, cam_id)
         self._attr_name = "Line Crossing Alarm"
-        self._attr_unique_id = (
-            f"hikvision_{dvr_serial}_camera_{cam_id}_line_crossing_alarm"
-        )
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_line_crossing_alarm"
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
 
     @property
@@ -369,6 +377,12 @@ class HikvisionCameraTamperBinary(BaseCameraAlarmBinary):
 
 
 class BaseNVRBinary(CoordinatorEntity, BinarySensorEntity):
+    _bridge_role = "nvr_online"
+
+    @property
+    def extra_state_attributes(self):
+        return {"entry_id": self._entry.entry_id, "bridge_role": self._bridge_role}
+
     def __init__(self, coordinator, entry, dvr_serial: str) -> None:
         super().__init__(coordinator)
         self._entry = entry
@@ -399,14 +413,14 @@ class HikvisionNVROnlineBinary(BaseNVRBinary):
     @property
     def is_on(self) -> bool:
         return bool(
-            self.coordinator.last_update_success
-            and self.coordinator.data.get("nvr", {}).get("online", True)
+            self.coordinator.last_update_success and self.coordinator.data.get("nvr", {}).get("online", True)
         )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         storage = self.coordinator.data.get("storage", {})
         return {
+            **super().extra_state_attributes,
             "disk_count": storage.get("disk_count", 0),
             "healthy_disks": storage.get("healthy_disks", 0),
             "failed_disks": storage.get("failed_disks", 0),
@@ -414,6 +428,8 @@ class HikvisionNVROnlineBinary(BaseNVRBinary):
 
 
 class HikvisionNVRAlarmStreamBinary(BaseNVRBinary):
+    _bridge_role = "alarm_stream"
+
     def __init__(self, coordinator, entry, dvr_serial: str) -> None:
         super().__init__(coordinator, entry, dvr_serial)
         self._attr_name = "Alarm Stream Connected"
@@ -427,13 +443,18 @@ class HikvisionNVRAlarmStreamBinary(BaseNVRBinary):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
+            **super().extra_state_attributes,
             "last_event_type": self._alarm_states().get("last_event_type"),
             "last_event_channel": self._alarm_states().get("last_event_channel"),
             "last_event_state": self._alarm_states().get("last_event_state"),
+            "alarm_inventory_available": self.coordinator.data.get("alarm_inventory_available"),
+            "alarm_input_ids": [item["id"] for item in self.coordinator.data.get("alarm_inputs", [])],
         }
 
 
 class HikvisionNVRDiskFullBinary(BaseNVRBinary):
+    _bridge_role = "disk_full"
+
     def __init__(self, coordinator, entry, dvr_serial: str) -> None:
         super().__init__(coordinator, entry, dvr_serial)
         self._attr_name = "Disk Full Alarm"
@@ -441,11 +462,22 @@ class HikvisionNVRDiskFullBinary(BaseNVRBinary):
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
 
     @property
+    def available(self):
+        states = self._alarm_states()
+        return (
+            self.coordinator.last_update_success
+            and states.get("stream_connected", False)
+            and "disk_full" in states
+        )
+
+    @property
     def is_on(self) -> bool:
         return bool(self._alarm_states().get("disk_full", False))
 
 
 class HikvisionNVRDiskErrorBinary(BaseNVRBinary):
+    _bridge_role = "disk_error"
+
     def __init__(self, coordinator, entry, dvr_serial: str) -> None:
         super().__init__(coordinator, entry, dvr_serial)
         self._attr_name = "Disk Error Alarm"
@@ -453,14 +485,23 @@ class HikvisionNVRDiskErrorBinary(BaseNVRBinary):
         self._attr_device_class = BinarySensorDeviceClass.PROBLEM
 
     @property
+    def available(self):
+        states = self._alarm_states()
+        return (
+            self.coordinator.last_update_success
+            and states.get("stream_connected", False)
+            and "disk_error" in states
+        )
+
+    @property
     def is_on(self) -> bool:
         return bool(self._alarm_states().get("disk_error", False))
 
 
 class HikvisionNVRAlarmInputBinary(BaseNVRBinary):
-    def __init__(
-        self, coordinator, entry, dvr_serial: str, input_id: str | int
-    ) -> None:
+    _bridge_role = "alarm_input"
+
+    def __init__(self, coordinator, entry, dvr_serial: str, input_id: str | int) -> None:
         super().__init__(coordinator, entry, dvr_serial)
         self._input_id = str(input_id)
         self._attr_name = f"Alarm Input {self._input_id}"
@@ -472,6 +513,16 @@ class HikvisionNVRAlarmInputBinary(BaseNVRBinary):
             if str(alarm_input.get("id")) == self._input_id:
                 return alarm_input
         return {}
+
+    @property
+    def available(self):
+        states = self._alarm_states()
+        return (
+            self.coordinator.last_update_success
+            and states.get("stream_connected", False)
+            and bool(self._input())
+            and f"alarm_input_{self._input_id}" in states
+        )
 
     @property
     def is_on(self) -> bool:
@@ -486,6 +537,7 @@ class HikvisionNVRAlarmInputBinary(BaseNVRBinary):
     def extra_state_attributes(self) -> dict[str, Any]:
         alarm_input = self._input()
         return {
+            **super().extra_state_attributes,
             "input_id": self._input_id,
             "name": alarm_input.get("name") or f"Alarm Input {self._input_id}",
             "status": alarm_input.get("status"),
@@ -564,7 +616,6 @@ class HikvisionCameraAudioGunshotDetectedBinary(HikvisionCameraAudioLabelBinary)
         self._attr_device_class = BinarySensorDeviceClass.SOUND
 
 
-
 class HikvisionCameraVideoEnabledBinary(BaseCameraVideoBinary):
     def __init__(self, coordinator, dvr_serial: str, cam_id: str | int) -> None:
         super().__init__(coordinator, dvr_serial, cam_id, "Video Sentinel Enabled", "enabled")
@@ -590,7 +641,9 @@ class HikvisionCameraVideoObjectDetectedBinary(HikvisionCameraVideoLabelBinary):
 
 class HikvisionCameraVideoPersonDetectedBinary(HikvisionCameraVideoLabelBinary):
     def __init__(self, coordinator, dvr_serial: str, cam_id: str | int) -> None:
-        super().__init__(coordinator, dvr_serial, cam_id, {"person"}, "Video Person Detected", "video_person_detected")
+        super().__init__(
+            coordinator, dvr_serial, cam_id, {"person"}, "Video Person Detected", "video_person_detected"
+        )
         self._attr_device_class = BinarySensorDeviceClass.MOTION
 
 
@@ -609,5 +662,7 @@ class HikvisionCameraVideoVehicleDetectedBinary(HikvisionCameraVideoLabelBinary)
 
 class HikvisionCameraVideoAnimalDetectedBinary(HikvisionCameraVideoLabelBinary):
     def __init__(self, coordinator, dvr_serial: str, cam_id: str | int) -> None:
-        super().__init__(coordinator, dvr_serial, cam_id, {"dog", "cat"}, "Video Animal Detected", "video_animal_detected")
+        super().__init__(
+            coordinator, dvr_serial, cam_id, {"dog", "cat"}, "Video Animal Detected", "video_animal_detected"
+        )
         self._attr_device_class = BinarySensorDeviceClass.MOTION

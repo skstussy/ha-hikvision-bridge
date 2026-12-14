@@ -1,44 +1,50 @@
 from __future__ import annotations
 
+import asyncio
+import logging
+import math
+
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components.websocket_api import async_register_command
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.helpers import device_registry as dr
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 
 from .const import (
     DOMAIN,
     PLATFORMS,
+    SERVICE_AUDIO_APPLY_CALIBRATION,
+    SERVICE_AUDIO_CAPTURE_CLIP,
+    SERVICE_AUDIO_DISABLE,
+    SERVICE_AUDIO_DISABLE_CLASSIFIER,
+    SERVICE_AUDIO_ENABLE,
+    SERVICE_AUDIO_ENABLE_CLASSIFIER,
+    SERVICE_AUDIO_INGEST_SAMPLES,
+    SERVICE_AUDIO_RECALIBRATE,
+    SERVICE_AUDIO_SET_THRESHOLD,
+    SERVICE_AUDIO_START_STREAM,
+    SERVICE_AUDIO_STOP_STREAM,
     SERVICE_FOCUS,
     SERVICE_GOTO_PRESET,
     SERVICE_IRIS,
-    SERVICE_PTZ,
-    SERVICE_RETURN_HOME,
-    SERVICE_ZOOM,
-    SERVICE_SET_STREAM_MODE,
-    SERVICE_SET_STREAM_PROFILE,
     SERVICE_PLAYBACK_SEEK,
     SERVICE_PLAYBACK_STOP,
-    SERVICE_AUDIO_ENABLE,
-    SERVICE_AUDIO_DISABLE,
-    SERVICE_AUDIO_RECALIBRATE,
-    SERVICE_AUDIO_CAPTURE_CLIP,
-    SERVICE_AUDIO_ENABLE_CLASSIFIER,
-    SERVICE_AUDIO_DISABLE_CLASSIFIER,
-    SERVICE_AUDIO_SET_THRESHOLD,
-    SERVICE_AUDIO_INGEST_SAMPLES,
-    SERVICE_AUDIO_START_STREAM,
-    SERVICE_AUDIO_STOP_STREAM,
-    SERVICE_AUDIO_APPLY_CALIBRATION,
-    SERVICE_VIDEO_ENABLE,
+    SERVICE_PTZ,
+    SERVICE_RETURN_HOME,
+    SERVICE_SET_STREAM_MODE,
+    SERVICE_SET_STREAM_PROFILE,
+    SERVICE_VIDEO_ANALYZE_SNAPSHOT,
     SERVICE_VIDEO_DISABLE,
-    SERVICE_VIDEO_ENABLE_CLASSIFIER,
     SERVICE_VIDEO_DISABLE_CLASSIFIER,
+    SERVICE_VIDEO_ENABLE,
+    SERVICE_VIDEO_ENABLE_CLASSIFIER,
     SERVICE_VIDEO_SET_THRESHOLD,
     SERVICE_VIDEO_START_MONITOR,
     SERVICE_VIDEO_STOP_MONITOR,
-    SERVICE_VIDEO_ANALYZE_SNAPSHOT,
+    SERVICE_ZOOM,
 )
 from .coordinator import HikvisionCoordinator
 from .helpers import get_dvr_serial, safe_find_text
@@ -52,6 +58,20 @@ from .websocket import (
 )
 
 SERVICE_DOMAINS = (DOMAIN,)
+_LOGGER = logging.getLogger(__name__)
+
+
+def _sample(value):
+    if type(value) not in (float, int) or not -32768 <= value <= 32767:
+        raise vol.Invalid("Expected a finite PCM sample")
+    return value
+
+
+def _finite_float(value):
+    result = vol.Coerce(float)(value)
+    if not math.isfinite(result):
+        raise vol.Invalid("must be a finite number")
+    return result
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -65,29 +85,160 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     return True
 
 
+_PENDING_CLEANUP = f"{DOMAIN}_pending_cleanup"
+_RETRY_DELAYS = (1, 5, 15)
+
+
+class _PendingCleanup:
+    """Retain workers outside the service registry and the entry task group."""
+
+    def __init__(self, hass, entry, coordinator):
+        self.hass = hass
+        self.entry = entry
+        self.coordinator = coordinator
+        self.lock = asyncio.Lock()
+        # A config entry's own tasks may already have been cancelled by Core.
+        create_task = getattr(hass, "async_create_background_task", asyncio.create_task)
+        self.task = create_task(self._retry(), name="Hikvision worker cleanup")
+
+    async def finish(self):
+        async with self.lock:
+            pending = self.hass.data[_PENDING_CLEANUP]
+            if pending.get(self.entry.entry_id) is not self:
+                return
+            async with asyncio.timeout(30):
+                await self.coordinator.async_stop_alarm_stream()
+            del pending[self.entry.entry_id]
+            if self.task is not asyncio.current_task():
+                self.task.cancel()
+            if self.coordinator.entry_state == "cleanup_failed":
+                _remove_entry(self.hass, self.entry, self.coordinator)
+
+    async def _retry(self):
+        for delay in _RETRY_DELAYS:
+            await asyncio.sleep(delay)
+            try:
+                await self.finish()
+                return
+            except Exception as err:
+                _LOGGER.warning("Hikvision cleanup retry failed (%s)", type(err).__name__)
+        _LOGGER.error("Hikvision cleanup incomplete for entry %s", self.entry.entry_id)
+
+
+async def _stop_workers(hass, entry, coordinator):
+    try:
+        await coordinator.async_stop_alarm_stream()
+    except BaseException:
+        pending = hass.data.setdefault(_PENDING_CLEANUP, {})
+        if entry.entry_id not in pending:
+            pending[entry.entry_id] = _PendingCleanup(hass, entry, coordinator)
+        raise
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    pending = hass.data.get(_PENDING_CLEANUP, {}).get(entry.entry_id)
+    if pending is not None:
+        # Never start a replacement while an old worker is still unconfirmed.
+        await pending.finish()
+    if entry.entry_id in hass.data.get(DOMAIN, {}):
+        raise ServiceValidationError("Previous recorder entry has not finished unloading")
     coordinator = HikvisionCoordinator(hass, entry)
+    if not entry.data.get("recorder_serial"):
+        devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        coordinator.prepare_legacy_entry(devices)
     await coordinator.async_config_entry_first_refresh()
+    serial = coordinator.data.get("nvr", {}).get("serial_number")
+    if serial and not entry.data.get("recorder_serial"):
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "recorder_serial": serial})
 
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = coordinator
-
-    _create_parent_dvr_device(hass, entry, coordinator)
-    for service_domain in SERVICE_DOMAINS:
-        await _async_register_services(hass, service_domain)
-        await _register_stream_service(hass, service_domain)
-    await coordinator.async_start_alarm_stream()
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Platforms need the coordinator while they set up. Services must wait.
+    coordinator.entry_state = "setting_up"
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    forwarding = False
+    try:
+        _create_parent_dvr_device(hass, entry, coordinator)
+        for service_domain in SERVICE_DOMAINS:
+            await _async_register_services(hass, service_domain)
+            await _register_stream_service(hass, service_domain)
+        forwarding = True
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await coordinator.async_start_alarm_stream()
+    except BaseException:
+        coordinator.entry_state = "unloading"
+        try:
+            if forwarding:
+                try:
+                    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+                        _LOGGER.warning("Hikvision platform rollback was incomplete")
+                except Exception:
+                    _LOGGER.exception("Failed to roll back Hikvision platforms")
+        finally:
+            try:
+                await _stop_workers(hass, entry, coordinator)
+            except Exception:
+                _LOGGER.exception("Failed to stop Hikvision workers during setup rollback")
+            finally:
+                _remove_entry(hass, entry, coordinator)
+        raise
+    coordinator.entry_state = "ready"
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    pending = hass.data.get(_PENDING_CLEANUP, {}).get(entry.entry_id)
+    if pending is not None:
+        await pending.finish()
     coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        if coordinator is not None:
-            await coordinator.async_stop_alarm_stream()
-        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    if coordinator is None:
+        return True
+    previous = getattr(coordinator, "entry_state", "ready")
+    if previous not in ("ready", "partial_unload", "cleanup_failed"):
+        return False
+    coordinator.entry_state = "unloading"
+    if previous != "cleanup_failed":
+        cameras = dict(getattr(coordinator, "entities", {}))
+        coordinator.platform_detached = False
+        coordinator.unload_decision = asyncio.Event()
+        unload_ok = False
+        try:
+            unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        finally:
+            try:
+                if not unload_ok:
+                    remaining = getattr(coordinator, "entities", {})
+                    removed = any(remaining.get(key) is not value for key, value in cameras.items())
+                    if previous != "ready" or coordinator.platform_detached or removed:
+                        # One platform can succeed while another declines. The
+                        # old inventory is no longer a valid service target.
+                        coordinator.entry_state = "partial_unload"
+                        await _stop_workers(hass, entry, coordinator)
+                    else:
+                        coordinator.entry_state = "ready"
+                        # Republish availability and any changes deferred while
+                        # the platforms were deciding whether to unload.
+                        coordinator.async_update_listeners()
+                        if getattr(coordinator, "_resume_alerts", False) and not coordinator.recorder_mismatch:
+                            await coordinator.async_start_alarm_stream()
+            finally:
+                coordinator.unload_decision.set()
+        if not unload_ok:
+            return False
+    # A retry after platform unload only needs to drain outstanding workers.
+    try:
+        await _stop_workers(hass, entry, coordinator)
+    except BaseException:
+        coordinator.entry_state = "cleanup_failed"
+        raise
+    _remove_entry(hass, entry, coordinator)
+    return True
+
+
+def _remove_entry(hass, entry, coordinator):
+    coordinator.entry_state = "unloaded"
+    entries = hass.data.get(DOMAIN, {})
+    if entries.get(entry.entry_id) is not coordinator:
+        return
+    del entries[entry.entry_id]
 
     if not hass.data.get(DOMAIN):
         for service_domain in SERVICE_DOMAINS:
@@ -124,10 +275,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ):
                 if hass.services.has_service(service_domain, service):
                     hass.services.async_remove(service_domain, service)
-    return unload_ok
 
 
-def _create_parent_dvr_device(hass: HomeAssistant, entry: ConfigEntry, coordinator: HikvisionCoordinator) -> None:
+def _create_parent_dvr_device(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: HikvisionCoordinator
+) -> None:
     device_xml = coordinator.data.get("device_xml")
     dvr_serial = get_dvr_serial(coordinator, entry)
     device_registry = dr.async_get(hass)
@@ -137,10 +289,47 @@ def _create_parent_dvr_device(hass: HomeAssistant, entry: ConfigEntry, coordinat
         identifiers={(DOMAIN, dvr_serial)},
         manufacturer=safe_find_text(device_xml, "manufacturer", "Hikvision") or "Hikvision",
         model=safe_find_text(device_xml, "model", "Hikvision NVR") or "Hikvision NVR",
-        name=safe_find_text(device_xml, "deviceName", f"Hikvision NVR ({entry.data.get('host')})") or f"Hikvision NVR ({entry.data.get('host')})",
+        name=safe_find_text(device_xml, "deviceName", f"Hikvision NVR ({entry.data.get('host')})")
+        or f"Hikvision NVR ({entry.data.get('host')})",
         serial_number=dvr_serial,
         sw_version=safe_find_text(device_xml, "firmwareVersion"),
     )
+
+
+TRUSTED_DEFAULTS = {
+    "ffmpeg_path": "ffmpeg",
+    "model_source": "yolov8n.pt",
+    "classifier_model_source": "https://tfhub.dev/google/yamnet/1",
+}
+
+
+async def _authorize(hass, call, entity):
+    # Calls from HA's own automation engine may have no associated user.
+    user_id = call.context.user_id
+    if user_id is None:
+        return
+    user = await hass.auth.async_get_user(user_id)
+    if not user or not user.is_active:
+        raise Unauthorized
+    if user.is_admin:
+        return
+    if (
+        entity is None
+        or not user.permissions.check_entity(entity.entity_id, POLICY_CONTROL)
+        or call.service in {SERVICE_AUDIO_CAPTURE_CLIP, SERVICE_AUDIO_INGEST_SAMPLES}
+        or set(call.data).intersection(
+            {*TRUSTED_DEFAULTS, "runtime_backend", "runtime_preference", "classifier_backend"}
+        )
+    ):
+        raise Unauthorized
+
+
+def _check_entry(hass, key, coordinator, *, cleanup=False):
+    state = getattr(coordinator, "entry_state", "ready")
+    if hass.data.get(DOMAIN, {}).get(key) is not coordinator or (
+        state != "ready" and not (cleanup and state in ("unloading", "partial_unload", "cleanup_failed"))
+    ):
+        raise ServiceValidationError("Recorder entry is not active")
 
 
 async def _async_register_services(hass: HomeAssistant, service_domain: str) -> None:
@@ -149,16 +338,62 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
 
     async def _resolve_coordinator(call: ServiceCall) -> HikvisionCoordinator:
         entry_id = call.data.get("entry_id")
-        data = hass.data.get(DOMAIN, {})
-        if entry_id:
-            return data[entry_id]
-        if len(data) == 1:
-            return next(iter(data.values()))
-        channel = str(call.data.get("channel", ""))
-        for coordinator in data.values():
-            if any(str(cam.get("id")) == channel for cam in coordinator.data.get("cameras", [])):
-                return coordinator
-        return next(iter(data.values()))
+        channel = str(call.data["channel"])
+        cleanup = call.service in {SERVICE_AUDIO_STOP_STREAM, SERVICE_VIDEO_STOP_MONITOR}
+        matches = []
+        for key, candidate in hass.data.get(DOMAIN, {}).items():
+            if entry_id is not None and key != entry_id:
+                continue
+            retired = channel in getattr(candidate, "_retired_channels", ())
+            if retired:
+                # Never let cleanup fall through to a different recorder.
+                if cleanup:
+                    if entry_id is None:
+                        raise ServiceValidationError("Specify the recorder entry_id for cleanup")
+                    matches.append((key, candidate))
+            elif any(str(cam.get("id")) == channel for cam in candidate.data.get("cameras", [])):
+                matches.append((key, candidate))
+        if len(matches) != 1:
+            raise ServiceValidationError("Specify one valid entry_id and camera channel")
+        key, coordinator = matches[0]
+        _check_entry(hass, key, coordinator, cleanup=cleanup)
+        entity = next(
+            (item for item in getattr(coordinator, "entities", {}).values() if item._cam_id == channel), None
+        )
+
+        def current_target():
+            return next((cam for cam in coordinator.data["cameras"] if str(cam["id"]) == channel), {})
+
+        def cleanup_owner():
+            if call.service == SERVICE_AUDIO_STOP_STREAM:
+                return coordinator.audio.native_owner(channel)
+            return coordinator.video.monitor_owner(channel)
+
+        revision = current_target().get("identity_revision")
+        owner = cleanup_owner() if cleanup else None
+        await _authorize(hass, call, entity)
+        _check_entry(hass, key, coordinator, cleanup=cleanup)
+        current = current_target()
+        if call.service == SERVICE_RETURN_HOME and call.data.get("identity_revision", revision) != revision:
+            raise ServiceValidationError("Camera changed since the position was recorded")
+        if cleanup and (
+            owner is not cleanup_owner()
+            or (current and revision != current.get("identity_revision"))
+        ):
+            raise ServiceValidationError("The original monitor or stream is no longer current")
+        if not cleanup and (
+            not current
+            or revision != current.get("identity_revision")
+            or channel in getattr(coordinator, "_retired_channels", ())
+            or getattr(coordinator, "recorder_mismatch", False)
+            or current.get("identity_uncertain")
+        ):
+            raise ServiceValidationError("Camera identity changed or could not be verified")
+        approved = coordinator.entry.options
+        for field, default in TRUSTED_DEFAULTS.items():
+            if field in call.data and call.data[field] != (approved.get(field) or default):
+                raise ServiceValidationError(f"Configure {field} in integration options first")
+        return coordinator
 
     async def ptz_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -223,6 +458,7 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             message=f"Audio analytics enabled for camera {channel}",
             camera_id=channel,
         )
+        coordinator.async_update_listeners()
 
     async def audio_disable_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -234,6 +470,7 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             message=f"Audio analytics disabled for camera {channel}",
             camera_id=channel,
         )
+        coordinator.async_update_listeners()
 
     async def audio_recalibrate_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -245,6 +482,7 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             message=f"Audio baseline recalibrated for camera {channel}",
             camera_id=channel,
         )
+        coordinator.async_update_listeners()
 
     async def audio_enable_classifier_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -256,6 +494,7 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             message=f"Audio classifier enabled for camera {channel}",
             camera_id=channel,
         )
+        coordinator.async_update_listeners()
 
     async def audio_disable_classifier_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -267,21 +506,21 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             message=f"Audio classifier disabled for camera {channel}",
             camera_id=channel,
         )
+        coordinator.async_update_listeners()
 
-    async def audio_capture_clip_service(call: ServiceCall) -> None:
+    async def audio_capture_clip_service(call: ServiceCall) -> dict:
         coordinator = await _resolve_coordinator(call)
-        channel = str(call.data["channel"])
+        channel = call.data["channel"]
         clip = coordinator.audio.get_clip(channel)
-        push = getattr(coordinator, "_push_debug_event", None)
-        if callable(push):
-            push(
-                level="info",
-                category="audio",
-                event="audio_clip_captured",
-                message=f"Audio clip captured for camera {channel}",
-                camera_id=channel,
-                context={"frames": len(clip)},
-            )
+        count = sum(map(len, clip))
+        rate = coordinator.audio.get_classifier_sample_rate(channel)
+        return {
+            "channel": channel,
+            "frames": len(clip),
+            "samples": count,
+            "sample_rate": rate,
+            "seconds": count / rate,
+        }
 
     async def audio_set_threshold_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -303,18 +542,28 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             camera_id=channel,
             context={key: value for key, value in call.data.items() if key not in {"entry_id"}},
         )
+        coordinator.async_update_listeners()
 
     async def audio_ingest_samples_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
         channel = str(call.data["channel"])
-        samples = [float(sample) for sample in call.data.get("samples", [])]
-        if not coordinator.audio.get_state(channel):
-            coordinator.audio.ensure_camera(channel)
+        samples = call.data["samples"]
+        fmt = call.data["sample_format"]
+        if fmt == "auto":
+            fmt = "pcm16" if all(type(v) is int for v in samples) else "normalized"
+        if fmt == "normalized":
+            if any(abs(v) > 1 for v in samples):
+                raise ServiceValidationError("Normalized samples must be between -1 and 1")
+            samples = [float(v) for v in samples]
+        else:
+            low, high = (-32768, 32767) if fmt == "pcm16" else (0, 255)
+            if any(type(v) is not int or not low <= v <= high for v in samples):
+                raise ServiceValidationError("Invalid integer samples for specified format")
+            if fmt == "uint8":
+                samples = [(v - 128) / 128 for v in samples]
         if not (coordinator.audio.get_state(channel) or {}).get("enabled"):
             coordinator.audio.set_enabled(channel, True)
-        if call.data.get("classifier", False) and not (coordinator.audio.get_state(channel) or {}).get("classifier_enabled"):
-            coordinator.audio.set_classifier_enabled(channel, True)
-        await coordinator.async_ingest_audio_samples(channel, samples)
+        await coordinator.async_ingest_audio_samples(channel, samples, classify_once=call.data["classifier"])
 
     async def audio_start_stream_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -322,7 +571,7 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         await coordinator.async_start_native_audio_stream(
             channel,
             profile=call.data.get("profile", "active"),
-            ffmpeg_path=call.data.get("ffmpeg_path", "ffmpeg"),
+            ffmpeg_path=coordinator.entry.options.get("ffmpeg_path") or "ffmpeg",
             sample_rate=call.data.get("sample_rate", 16000),
             chunk_size=call.data.get("chunk_size", 3200),
             enable_classifier=call.data.get("classifier", True),
@@ -371,7 +620,6 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             context={"preset": preset if preset in presets else "balanced"},
         )
         coordinator.async_update_listeners()
-
 
     async def video_enable_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
@@ -456,23 +704,10 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
     async def video_start_monitor_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
         channel = str(call.data["channel"])
-        await coordinator.async_start_video_monitor(
-            channel,
-            classifier_enabled=call.data.get("classifier", True),
-            runtime_backend=call.data.get("runtime_backend", "ultralytics"),
-            runtime_preference=call.data.get("runtime_preference", "auto"),
-            model_source=call.data.get("model_source", "yolov8n.pt"),
-            object_threshold=call.data.get("object_threshold", 0.45),
-            frame_interval_seconds=call.data.get("frame_interval_seconds", 2.5),
-            idle_interval_seconds=call.data.get("idle_interval_seconds", 15.0),
-            cooldown_seconds=call.data.get("cooldown_seconds", 10.0),
-            motion_gated=call.data.get("motion_gated", True),
-            image_size=call.data.get("image_size", 640),
-            max_detections=call.data.get("max_detections", 10),
-            target_labels=call.data.get("target_labels", []),
-        )
-        coordinator.video.set_enabled(channel, True)
-        coordinator.video.set_classifier_enabled(channel, call.data.get("classifier", True))
+        options = {key: value for key, value in call.data.items() if key not in {"channel", "entry_id"}}
+        if "classifier" in options:
+            options["classifier_enabled"] = options.pop("classifier")
+        await coordinator.async_start_video_monitor(channel, **options)
         coordinator._push_debug_event(
             category="video_ai",
             event="video_monitor_started",
@@ -499,16 +734,27 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         channel = str(call.data["channel"])
         coordinator.video.ensure_camera(channel)
         coordinator.video.set_enabled(channel, True)
-        if call.data.get("classifier", True):
-            coordinator.video.set_classifier_enabled(channel, True)
-        image_bytes = await coordinator.snapshot_image(channel)
+        coordinator.video.set_classifier_enabled(channel, call.data.get("classifier", True))
+        if not call.data.get("classifier", True):
+            coordinator.async_update_listeners()
+            return
+        state = coordinator.video.get_state(channel)
+        generation = coordinator.video.begin_snapshot(channel)
+        try:
+            image_bytes = await coordinator.snapshot_image(channel)
+        except Exception:
+            if coordinator.video.get_state(channel) is state and generation == state["generation"]:
+                coordinator.video.update_runtime_state(channel, status="error", error="snapshot_unavailable")
+                coordinator.async_update_listeners()
+            raise
+        if coordinator.video.get_state(channel) is not state or generation != state["generation"]:
+            return
         await coordinator.async_analyze_video_snapshot(
             channel,
             image_bytes,
             motion_active=call.data.get("motion_active"),
             source="service_snapshot",
         )
-
 
     hass.services.async_register(
         service_domain,
@@ -517,10 +763,14 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         schema=vol.Schema(
             {
                 vol.Required("channel"): cv.string,
-                vol.Optional("profile", default="active"): cv.string,
-                vol.Optional("ffmpeg_path", default="ffmpeg"): cv.string,
-                vol.Optional("sample_rate", default=16000): vol.Coerce(int),
-                vol.Optional("chunk_size", default=3200): vol.Coerce(int),
+                vol.Optional("profile", default="active"): vol.In(["active", "sub", "main"]),
+                vol.Optional("ffmpeg_path"): cv.string,
+                vol.Optional("sample_rate", default=16000): vol.All(
+                    vol.Coerce(int), vol.Range(min=4000, max=48000)
+                ),
+                vol.Optional("chunk_size", default=3200): vol.All(
+                    vol.Coerce(int), vol.Range(min=512, max=32768)
+                ),
                 vol.Optional("classifier", default=True): cv.boolean,
                 vol.Optional("entry_id"): cv.string,
             }
@@ -549,7 +799,6 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             }
         ),
     )
-
 
     hass.services.async_register(
         service_domain,
@@ -602,14 +851,14 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         schema=vol.Schema(
             {
                 vol.Required("channel"): cv.string,
-                vol.Optional("object_threshold"): vol.Coerce(float),
-                vol.Optional("frame_interval_seconds"): vol.Coerce(float),
-                vol.Optional("idle_interval_seconds"): vol.Coerce(float),
-                vol.Optional("cooldown_seconds"): vol.Coerce(float),
+                vol.Optional("object_threshold"): vol.All(_finite_float, vol.Range(min=0, max=1)),
+                vol.Optional("frame_interval_seconds"): vol.All(_finite_float, vol.Range(min=1)),
+                vol.Optional("idle_interval_seconds"): vol.All(_finite_float, vol.Range(min=1)),
+                vol.Optional("cooldown_seconds"): vol.All(_finite_float, vol.Range(min=0)),
                 vol.Optional("motion_gated"): cv.boolean,
-                vol.Optional("image_size"): vol.Coerce(int),
-                vol.Optional("max_detections"): vol.Coerce(int),
-                vol.Optional("runtime_backend"): cv.string,
+                vol.Optional("image_size"): vol.All(vol.Coerce(int), vol.Range(min=32, max=2048)),
+                vol.Optional("max_detections"): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+                vol.Optional("runtime_backend"): vol.In(["ultralytics"]),
                 vol.Optional("runtime_preference"): cv.string,
                 vol.Optional("model_source"): cv.string,
                 vol.Optional("target_labels"): vol.All(cv.ensure_list, [cv.string]),
@@ -624,18 +873,18 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         schema=vol.Schema(
             {
                 vol.Required("channel"): cv.string,
-                vol.Optional("classifier", default=True): cv.boolean,
-                vol.Optional("runtime_backend", default="ultralytics"): cv.string,
-                vol.Optional("runtime_preference", default="auto"): cv.string,
-                vol.Optional("model_source", default="yolov8n.pt"): cv.string,
-                vol.Optional("object_threshold", default=0.45): vol.Coerce(float),
-                vol.Optional("frame_interval_seconds", default=2.5): vol.Coerce(float),
-                vol.Optional("idle_interval_seconds", default=15.0): vol.Coerce(float),
-                vol.Optional("cooldown_seconds", default=10.0): vol.Coerce(float),
-                vol.Optional("motion_gated", default=True): cv.boolean,
-                vol.Optional("image_size", default=640): vol.Coerce(int),
-                vol.Optional("max_detections", default=10): vol.Coerce(int),
-                vol.Optional("target_labels", default=[]): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("classifier"): cv.boolean,
+                vol.Optional("runtime_backend"): vol.In(["ultralytics"]),
+                vol.Optional("runtime_preference"): cv.string,
+                vol.Optional("model_source"): cv.string,
+                vol.Optional("object_threshold"): vol.All(_finite_float, vol.Range(min=0, max=1)),
+                vol.Optional("frame_interval_seconds"): vol.All(_finite_float, vol.Range(min=1)),
+                vol.Optional("idle_interval_seconds"): vol.All(_finite_float, vol.Range(min=1)),
+                vol.Optional("cooldown_seconds"): vol.All(_finite_float, vol.Range(min=0)),
+                vol.Optional("motion_gated"): cv.boolean,
+                vol.Optional("image_size"): vol.All(vol.Coerce(int), vol.Range(min=32, max=2048)),
+                vol.Optional("max_detections"): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+                vol.Optional("target_labels"): vol.All(cv.ensure_list, [cv.string]),
                 vol.Optional("entry_id"): cv.string,
             }
         ),
@@ -675,9 +924,9 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
                 vol.Optional("pan", default=0): vol.Coerce(int),
                 vol.Optional("tilt", default=0): vol.Coerce(int),
                 vol.Optional("speed", default=50): vol.Coerce(int),
-                vol.Optional("duration", default=500): vol.Coerce(int),
-                vol.Optional("continuous", default=False): cv.boolean,
-                vol.Optional("stop", default=False): cv.boolean,
+                vol.Optional("duration", default=500): vol.All(vol.Coerce(int), vol.Range(min=1, max=5000)),
+                vol.Optional("continuous", default=False): vol.All(cv.boolean, vol.In([False])),
+                vol.Optional("stop", default=False): vol.All(cv.boolean, vol.In([False])),
                 vol.Optional("entry_id"): cv.string,
             }
         ),
@@ -703,9 +952,9 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
                 vol.Required("channel"): cv.string,
                 vol.Optional("direction", default=1): vol.Coerce(int),
                 vol.Optional("speed", default=60): vol.Coerce(int),
-                vol.Optional("duration", default=500): vol.Coerce(int),
-                vol.Optional("continuous", default=False): cv.boolean,
-                vol.Optional("stop", default=False): cv.boolean,
+                vol.Optional("duration", default=500): vol.All(vol.Coerce(int), vol.Range(min=1, max=5000)),
+                vol.Optional("continuous", default=False): vol.All(cv.boolean, vol.In([False])),
+                vol.Optional("stop", default=False): vol.All(cv.boolean, vol.In([False])),
                 vol.Optional("entry_id"): cv.string,
             }
         ),
@@ -719,9 +968,9 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
                 vol.Required("channel"): cv.string,
                 vol.Optional("direction", default=1): vol.Coerce(int),
                 vol.Optional("speed", default=60): vol.Coerce(int),
-                vol.Optional("duration", default=500): vol.Coerce(int),
-                vol.Optional("continuous", default=False): cv.boolean,
-                vol.Optional("stop", default=False): cv.boolean,
+                vol.Optional("duration", default=500): vol.All(vol.Coerce(int), vol.Range(min=1, max=5000)),
+                vol.Optional("continuous", default=False): vol.All(cv.boolean, vol.In([False])),
+                vol.Optional("stop", default=False): vol.All(cv.boolean, vol.In([False])),
                 vol.Optional("entry_id"): cv.string,
             }
         ),
@@ -735,9 +984,9 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
                 vol.Required("channel"): cv.string,
                 vol.Optional("direction", default=1): vol.Coerce(int),
                 vol.Optional("speed", default=50): vol.Coerce(int),
-                vol.Optional("duration", default=500): vol.Coerce(int),
-                vol.Optional("continuous", default=False): cv.boolean,
-                vol.Optional("stop", default=False): cv.boolean,
+                vol.Optional("duration", default=500): vol.All(vol.Coerce(int), vol.Range(min=1, max=5000)),
+                vol.Optional("continuous", default=False): vol.All(cv.boolean, vol.In([False])),
+                vol.Optional("stop", default=False): vol.All(cv.boolean, vol.In([False])),
                 vol.Optional("entry_id"): cv.string,
             }
         ),
@@ -749,10 +998,16 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         schema=vol.Schema(
             {
                 vol.Required("channel"): cv.string,
-                vol.Required("state"): dict,
+                vol.Optional("identity_revision"): cv.string,
+                vol.Required("state"): {
+                    vol.Optional(axis): vol.All(vol.Coerce(int), vol.Range(min=-100, max=100))
+                    for axis in ("pan", "tilt", "zoom")
+                },
                 vol.Optional("speed", default=50): vol.Coerce(int),
-                vol.Optional("duration", default=350): vol.Coerce(int),
-                vol.Optional("step_delay", default=150): vol.Coerce(int),
+                vol.Optional("duration", default=350): vol.All(vol.Coerce(int), vol.Range(min=1, max=5000)),
+                vol.Optional("step_delay", default=150): vol.All(
+                    vol.Coerce(int), vol.Range(min=50, max=5000)
+                ),
                 vol.Optional("entry_id"): cv.string,
             }
         ),
@@ -761,81 +1016,103 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         service_domain,
         SERVICE_AUDIO_ENABLE,
         audio_enable_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Optional("entry_id"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_DISABLE,
         audio_disable_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Optional("entry_id"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_RECALIBRATE,
         audio_recalibrate_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Optional("entry_id"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_CAPTURE_CLIP,
         audio_capture_clip_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Optional("entry_id"): cv.string,
-        }),
+        supports_response=SupportsResponse.OPTIONAL,
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_ENABLE_CLASSIFIER,
         audio_enable_classifier_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Optional("entry_id"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_DISABLE_CLASSIFIER,
         audio_disable_classifier_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Optional("entry_id"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_SET_THRESHOLD,
         audio_set_threshold_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Optional("abnormal_multiplier"): vol.Coerce(float),
-            vol.Optional("silence_threshold"): vol.Coerce(float),
-            vol.Optional("clipping_threshold"): vol.Coerce(float),
-            vol.Optional("voice_threshold"): vol.Coerce(float),
-            vol.Optional("classifier_threshold"): vol.Coerce(float),
-            vol.Optional("entry_id"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Optional("abnormal_multiplier"): vol.All(_finite_float, vol.Range(min=0, max=100)),
+                vol.Optional("silence_threshold"): vol.All(_finite_float, vol.Range(min=0, max=1)),
+                vol.Optional("clipping_threshold"): vol.All(_finite_float, vol.Range(min=0, max=1)),
+                vol.Optional("voice_threshold"): vol.All(_finite_float, vol.Range(min=0, max=1)),
+                vol.Optional("classifier_threshold"): vol.All(_finite_float, vol.Range(min=0, max=1)),
+                vol.Optional("classifier_backend"): vol.In(["yamnet", "heuristic"]),
+                vol.Optional("classifier_model_source"): cv.string,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
 
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_INGEST_SAMPLES,
         audio_ingest_samples_service,
-        schema=vol.Schema({
-            vol.Required("channel"): cv.string,
-            vol.Required("samples"): [vol.Coerce(float)],
-            vol.Optional("classifier", default=False): cv.boolean,
-            vol.Optional("entry_id"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("channel"): cv.string,
+                vol.Required("samples"): vol.All(vol.Length(min=1, max=65536), [_sample]),
+                vol.Optional("sample_format", default="auto"): vol.In(
+                    ["auto", "normalized", "pcm16", "uint8"]
+                ),
+                vol.Optional("classifier", default=False): cv.boolean,
+                vol.Optional("entry_id"): cv.string,
+            }
+        ),
     )
 
 
@@ -843,128 +1120,91 @@ async def _register_stream_service(hass: HomeAssistant, service_domain: str) -> 
     if hass.services.has_service(service_domain, SERVICE_SET_STREAM_MODE):
         return
 
-    async def set_stream_mode(call: ServiceCall) -> None:
-        entity_id = call.data["entity_id"]
-        mode = call.data["mode"]
-        for coordinator in hass.data.get(DOMAIN, {}).values():
-            entities = getattr(coordinator, "entities", {})
-            entity = entities.get(entity_id)
-            if entity is not None:
-                await coordinator.async_set_stream_mode(entity._cam_id, mode)
-                break
-
-    hass.services.async_register(service_domain, SERVICE_SET_STREAM_MODE, set_stream_mode)
-
-    async def set_stream_profile(call: ServiceCall) -> None:
-        entity_id = call.data["entity_id"]
-        profile = call.data["profile"]
-        for coordinator in hass.data.get(DOMAIN, {}).values():
-            entities = getattr(coordinator, "entities", {})
-            entity = entities.get(entity_id)
-            if entity is not None:
-                await coordinator.async_set_stream_profile(entity._cam_id, profile)
-                break
-
-    hass.services.async_register(service_domain, SERVICE_SET_STREAM_PROFILE, set_stream_profile)
-
-    async def playback_seek(call: ServiceCall) -> None:
-        entity_id = call.data["entity_id"]
-        timestamp = call.data["timestamp"]
-        for coordinator in hass.data.get(DOMAIN, {}).values():
-            entities = getattr(coordinator, "entities", {})
-            entity = entities.get(entity_id)
+    async def resolve(call):
+        identifier = call.data["entity_id"]
+        for key, coordinator in hass.data.get(DOMAIN, {}).items():
+            entity = getattr(coordinator, "entities", {}).get(identifier)
             if entity is None:
                 continue
+            _check_entry(hass, key, coordinator)
+            target = coordinator.media_camera(entity._cam_id)
+            if target:
+                revision = target["identity_revision"]
+                await _authorize(hass, call, entity)
+                _check_entry(hass, key, coordinator)
+                if coordinator.media_camera(entity._cam_id).get("identity_revision") != revision:
+                    raise ServiceValidationError("Camera changed while authorizing this request")
+                return coordinator, entity
+        raise ServiceValidationError("Unknown Hikvision camera entity")
 
-            playback_result = await coordinator.search_playback_uri(entity._cam_id, timestamp)
-            playback_uri = None
-            clip_start_time = None
-            clip_end_time = None
+    async def set_stream_mode(call: ServiceCall) -> None:
+        coordinator, entity = await resolve(call)
+        await coordinator.async_set_stream_mode(entity._cam_id, call.data["mode"])
 
-            if isinstance(playback_result, str):
-                playback_uri = playback_result
-            elif isinstance(playback_result, dict):
-                playback_uri = playback_result.get("playback_uri")
-                clip_start_time = playback_result.get("playback_clip_start_time") or playback_result.get("clip_start_time")
-                clip_end_time = playback_result.get("playback_clip_end_time") or playback_result.get("clip_end_time")
+    async def set_stream_profile(call: ServiceCall) -> None:
+        coordinator, entity = await resolve(call)
+        await coordinator.async_set_stream_profile(entity._cam_id, call.data["profile"])
 
-                if not playback_uri:
-                    matches = playback_result.get("matches")
-                    if isinstance(matches, list) and matches:
-                        first_match = matches[0]
-                        if isinstance(first_match, str):
-                            playback_uri = first_match
-                        elif isinstance(first_match, dict):
-                            playback_uri = first_match.get("playback_uri")
-                            clip_start_time = (
-                                clip_start_time
-                                or first_match.get("playback_clip_start_time")
-                                or first_match.get("clip_start_time")
-                                or first_match.get("start_time")
-                            )
-                            clip_end_time = (
-                                clip_end_time
-                                or first_match.get("playback_clip_end_time")
-                                or first_match.get("clip_end_time")
-                                or first_match.get("end_time")
-                            )
-            elif isinstance(playback_result, list) and playback_result:
-                first_match = playback_result[0]
-                if isinstance(first_match, str):
-                    playback_uri = first_match
-                elif isinstance(first_match, dict):
-                    playback_uri = first_match.get("playback_uri")
-                    clip_start_time = (
-                        first_match.get("playback_clip_start_time")
-                        or first_match.get("clip_start_time")
-                        or first_match.get("start_time")
-                    )
-                    clip_end_time = (
-                        first_match.get("playback_clip_end_time")
-                        or first_match.get("clip_end_time")
-                        or first_match.get("end_time")
-                    )
+    hass.services.async_register(
+        service_domain,
+        SERVICE_SET_STREAM_MODE,
+        set_stream_mode,
+        schema=vol.Schema(
+            {
+                vol.Required("entity_id"): cv.entity_id,
+                vol.Required("mode"): vol.In(["rtsp", "rtsp_direct", "webrtc", "webrtc_direct", "snapshot"]),
+            }
+        ),
+    )
+    hass.services.async_register(
+        service_domain,
+        SERVICE_SET_STREAM_PROFILE,
+        set_stream_profile,
+        schema=vol.Schema(
+            {vol.Required("entity_id"): cv.entity_id, vol.Required("profile"): vol.In(["main", "sub"])}
+        ),
+    )
 
-            if playback_uri:
-                entity.start_playback(
-                    playback_uri,
-                    requested_time=timestamp,
-                    error=None,
-                    clip_start_time=clip_start_time,
-                    clip_end_time=clip_end_time,
-                )
-            else:
-                entity.start_playback(
-                    None,
-                    requested_time=timestamp,
-                    error="No recording found for requested time",
-                )
-            break
+    async def playback_seek(call: ServiceCall) -> None:
+        coordinator, entity = await resolve(call)
+        timestamp = call.data["timestamp"]
+        generation = entity.begin_seek()
+        result = await coordinator.search_playback_uri(entity._cam_id, timestamp)
+        if not entity.seek_is_current(generation) or not coordinator.get_camera(entity._cam_id):
+            return
+        uri = result.get("playback_uri")
+        await entity.start_playback(
+            uri,
+            requested_time=timestamp,
+            error=None if uri else "No recording found for requested time",
+            clip_start_time=result.get("playback_clip_start_time"),
+            clip_end_time=result.get("playback_clip_end_time"),
+        )
 
     hass.services.async_register(
         service_domain,
         SERVICE_PLAYBACK_SEEK,
         playback_seek,
-        schema=vol.Schema({
-            vol.Required("entity_id"): cv.entity_id,
-            vol.Required("timestamp"): cv.string,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("entity_id"): cv.entity_id,
+                vol.Required("timestamp"): cv.string,
+            }
+        ),
     )
 
     async def playback_stop(call: ServiceCall) -> None:
-        entity_id = call.data["entity_id"]
-        for coordinator in hass.data.get(DOMAIN, {}).values():
-            entities = getattr(coordinator, "entities", {})
-            entity = entities.get(entity_id)
-            if entity is not None:
-                entity.stop_playback()
-                break
+        coordinator, entity = await resolve(call)
+        await entity.stop_playback()
+        await coordinator.async_playback_stop(entity._cam_id)
 
     hass.services.async_register(
         service_domain,
         SERVICE_PLAYBACK_STOP,
         playback_stop,
-        schema=vol.Schema({
-            vol.Required("entity_id"): cv.entity_id,
-        }),
+        schema=vol.Schema(
+            {
+                vol.Required("entity_id"): cv.entity_id,
+            }
+        ),
     )
