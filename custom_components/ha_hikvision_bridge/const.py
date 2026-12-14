@@ -45,6 +45,7 @@ SERVICE_AUDIO_DISABLE_CLASSIFIER = "audio_disable_classifier"
 SERVICE_AUDIO_SET_THRESHOLD = "audio_set_threshold"
 SERVICE_AUDIO_INGEST_SAMPLES = "audio_ingest_samples"
 SERVICE_AUDIO_START_STREAM = "audio_start_stream"
+SERVICE_AUDIO_SENTINEL = "audio_sentinel"
 SERVICE_AUDIO_STOP_STREAM = "audio_stop_stream"
 SERVICE_AUDIO_APPLY_CALIBRATION = "audio_apply_calibration"
 

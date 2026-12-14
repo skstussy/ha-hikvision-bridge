@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 from . import alarm
 from .audio import HikvisionAudioManager
 from .audio_classifier import HikvisionAudioClassifier
+from .sentinel import AudioSentinel
 from .const import (
     CONF_DEBUG_CATEGORIES,
     CONF_DEBUG_ENABLED,
@@ -217,6 +218,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         self.session = async_get_clientsession(hass)
         self.digest = DigestAuth(self.username, self.password)
         self.audio = HikvisionAudioManager(hass, self)
+        self.sentinel = AudioSentinel(self)
         self.audio_classifier = HikvisionAudioClassifier()
         self.video = HikvisionVideoManager(hass, self)
         self.video_classifier = HikvisionVideoClassifier()
@@ -253,7 +255,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         if before != tuple(state[key] for key in indicators) or now - state["last_publish"] >= 1:
             state["last_publish"] = now
             self.async_update_listeners()
-        if not classifier_eligible or state["inference_pending"]:
+        if not classifier_eligible or state["inference_pending"] or state.get("sentinel"):
             return
         state["inference_pending"] = True
         generation = state["generation"]
@@ -1943,6 +1945,10 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                 await task
 
     async def async_stop_alarm_stream(self) -> None:
+        sentinel = getattr(self, "sentinel", None)
+        if sentinel and self.entry_state != "ready":
+            async with sentinel.lock:
+                await sentinel.stop()
         if self.entry_state in ("unloading", "partial_unload", "cleanup_failed"):
             for entity in getattr(self, "entities", {}).values():
                 if entity.stream is not None:

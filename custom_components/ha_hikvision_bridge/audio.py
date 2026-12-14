@@ -434,6 +434,7 @@ class HikvisionAudioManager:
         state["generation"] += 1
         self._clear_live_indicators(state)
         state["native_stream_enabled"] = False
+        state["sentinel"] = False
         state["native_stream_url"] = None
         if state["classifier_runtime_status"] == "running":
             state["classifier_runtime_status"] = "idle"
@@ -574,6 +575,8 @@ class HikvisionAudioManager:
                             await self.coordinator.async_ingest_audio_samples(cam, samples[:1], False)
                             samples = samples[1:]
                         if samples:
+                            if state.get("sentinel"):
+                                self.coordinator.sentinel.feed(cam, samples)
                             await self.coordinator.async_ingest_audio_samples(cam, samples)
                     else:
                         # A classifier toggle does not disable raw audio analytics.

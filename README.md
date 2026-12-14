@@ -41,7 +41,13 @@
 - Optional video object detection and YAMNet audio classification require separately installed runtimes.
 - 🔜 Reboot testing and walkie-talkie features remain on the roadmap
 
-## 1.2.0b2 prerelease
+## 1.2.0b3 prerelease
+
+Audio Sentinel can listen to all cameras on a recorder and fire Home Assistant events for 30 kinds of sounds.
+Monitoring is off by default. See the [upgrade notes](docs/release-notes-1.2.0b3.md)
+and [notification blueprint and setup](docs/audio-sentinel.md).
+
+## Camera registration in 1.2.0b2
 
 This update fixes camera registration when Home Assistant rejects the deprecated
 `via_device` field. Back up Home Assistant, update HA Hikvision Bridge in HACS

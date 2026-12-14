@@ -1,0 +1,87 @@
+blueprint:
+  name: Hikvision Audio Sentinel sound detected
+  description: >
+    React to local sound detections. Leave filters blank for all cameras and sounds.
+    Choose an action to send a phone notification or start another automation.
+    The default action posts a Home Assistant notification for each channel and sound.
+  domain: automation
+  input:
+    sounds:
+      name: Sound types
+      default: []
+      selector:
+        select:
+          multiple: true
+          options:
+            - baby_cry
+            - birdsong
+            - car_alarm
+            - cat_meow
+            - dog_bark
+            - dog_howl
+            - door_slam
+            - doorbell
+            - engine
+            - fire_alarm
+            - fireworks
+            - footsteps
+            - glass_break
+            - gunshot
+            - horn
+            - impact
+            - insect
+            - knock
+            - music
+            - power_tool
+            - rain
+            - rooster
+            - scream
+            - shout
+            - siren
+            - smoke_alarm
+            - speech
+            - thunder
+            - vehicle
+            - wind
+    channels:
+      name: Channel numbers
+      description: Comma-separated channel numbers, for example 1,3,8.
+      default: ""
+      selector:
+        text:
+    entry:
+      name: Recorder config entry ID
+      default: ""
+      selector:
+        text:
+    action:
+      name: When a sound is detected
+      selector:
+        action:
+      default:
+        - action: persistent_notification.create
+          data:
+            title: "Audio Sentinel · {{ trigger.event.data.camera_name }} (CH {{ trigger.event.data.channel }})"
+            message: >
+              Possible {{ trigger.event.data.label | replace('_',' ') }}
+              ({{ (trigger.event.data.confidence * 100) | round | int }}%).
+              {{ now().strftime('%Y-%m-%d %H:%M:%S') }}
+            notification_id: "sentinel_{{ trigger.event.data.entry_id }}_{{ trigger.event.data.channel }}_{{ trigger.event.data.label }}"
+mode: parallel
+max: 50
+variables:
+  sounds: !input sounds
+  channels: !input channels
+  entry: !input entry
+triggers:
+  - trigger: event
+    event_type: ha_hikvision_bridge_audio_detected
+    event_data:
+      sentinel: true
+conditions:
+  - condition: template
+    value_template: >
+      {{ (not sounds or trigger.event.data.label in sounds)
+         and (not channels | trim or trigger.event.data.channel in channels.split(',') | map('trim') | list)
+         and (not entry | trim or trigger.event.data.entry_id == entry | trim) }}
+actions: !input action

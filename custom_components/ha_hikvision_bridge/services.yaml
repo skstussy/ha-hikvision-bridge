@@ -367,6 +367,22 @@ audio_ingest_samples:
       example: true
 
 
+audio_sentinel:
+  name: Audio Sentinel for all cameras
+  description: Start or stop local sound classification across one recorder. The setting survives restarts. Requires administrator access.
+  fields:
+    enabled:
+      name: Enable all-camera monitoring
+      description: Download the verified model on first use and listen to available camera audio.
+      required: true
+      selector:
+        boolean:
+    entry_id:
+      name: Recorder entry ID
+      description: Required when more than one recorder is configured.
+      selector:
+        text:
+
 audio_start_stream:
   name: Start native audio stream
   description: Start stream-native audio ingestion for a camera using ffmpeg against the camera RTSP path.

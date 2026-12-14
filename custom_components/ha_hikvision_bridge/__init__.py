@@ -24,6 +24,7 @@ from .const import (
     SERVICE_AUDIO_ENABLE_CLASSIFIER,
     SERVICE_AUDIO_INGEST_SAMPLES,
     SERVICE_AUDIO_RECALIBRATE,
+    SERVICE_AUDIO_SENTINEL,
     SERVICE_AUDIO_SET_THRESHOLD,
     SERVICE_AUDIO_START_STREAM,
     SERVICE_AUDIO_STOP_STREAM,
@@ -48,6 +49,7 @@ from .const import (
 )
 from .coordinator import HikvisionCoordinator
 from .helpers import get_dvr_serial, safe_find_text
+from .sentinel import OPTION as SENTINEL_OPTION
 from .websocket import (
     async_handle_get_debug_events,
     async_handle_get_isapi_catalog,
@@ -181,6 +183,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 _remove_entry(hass, entry, coordinator)
         raise
     coordinator.entry_state = "ready"
+    if getattr(entry, "options", {}).get(SENTINEL_OPTION) is True:
+        coordinator.sentinel.start()
     return True
 
 
@@ -261,6 +265,7 @@ def _remove_entry(hass, entry, coordinator):
                 SERVICE_AUDIO_DISABLE_CLASSIFIER,
                 SERVICE_AUDIO_SET_THRESHOLD,
                 SERVICE_AUDIO_INGEST_SAMPLES,
+                SERVICE_AUDIO_SENTINEL,
                 SERVICE_AUDIO_START_STREAM,
                 SERVICE_AUDIO_STOP_STREAM,
                 SERVICE_AUDIO_APPLY_CALIBRATION,
@@ -464,6 +469,8 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
     async def audio_disable_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
         channel = str(call.data["channel"])
+        if getattr(coordinator, "sentinel", None):
+            coordinator.sentinel.pause(channel)
         coordinator.audio.set_enabled(channel, False)
         coordinator._push_debug_event(
             category="audio",
@@ -500,6 +507,8 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
     async def audio_disable_classifier_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
         channel = str(call.data["channel"])
+        if getattr(coordinator, "sentinel", None):
+            coordinator.sentinel.pause(channel)
         coordinator.audio.set_classifier_enabled(channel, False)
         coordinator._push_debug_event(
             category="audio",
@@ -566,9 +575,33 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             coordinator.audio.set_enabled(channel, True)
         await coordinator.async_ingest_audio_samples(channel, samples, classify_once=call.data["classifier"])
 
+    async def audio_sentinel_service(call: ServiceCall) -> None:
+        # Recorder-wide capture requires an administrator or an HA automation.
+        await _authorize(hass, call, None)
+        entries = hass.data.get(DOMAIN, {})
+        key = call.data.get("entry_id")
+        if key is None and len(entries) == 1:
+            key = next(iter(entries))
+        if key not in entries:
+            raise ServiceValidationError("Specify one valid recorder entry_id")
+        coordinator = entries[key]
+        sentinel = coordinator.sentinel
+        async with sentinel.lock:
+            _check_entry(hass, key, coordinator)
+            enabled = call.data["enabled"]
+            entry = coordinator.entry
+            hass.config_entries.async_update_entry(entry, options={**entry.options, SENTINEL_OPTION: enabled})
+            if enabled:
+                sentinel.start()
+            else:
+                await sentinel.stop()
+
     async def audio_start_stream_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
         channel = str(call.data["channel"])
+        sentinel = getattr(coordinator, "sentinel", None)
+        if sentinel and sentinel.enabled and channel not in sentinel.paused:
+            raise ServiceValidationError("Stop Audio Sentinel before changing an active channel's audio stream")
         await coordinator.async_start_native_audio_stream(
             channel,
             profile=call.data.get("profile", "active"),
@@ -580,6 +613,8 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
 
     async def audio_stop_stream_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
+        if getattr(coordinator, "sentinel", None):
+            coordinator.sentinel.pause(str(call.data["channel"]))
         await coordinator.async_stop_native_audio_stream(str(call.data["channel"]))
 
     async def audio_apply_calibration_service(call: ServiceCall) -> None:
@@ -757,6 +792,12 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             source="service_snapshot",
         )
 
+    hass.services.async_register(
+        service_domain,
+        SERVICE_AUDIO_SENTINEL,
+        audio_sentinel_service,
+        schema=vol.Schema({vol.Optional("entry_id"): cv.string, vol.Required("enabled"): cv.boolean}),
+    )
     hass.services.async_register(
         service_domain,
         SERVICE_AUDIO_START_STREAM,

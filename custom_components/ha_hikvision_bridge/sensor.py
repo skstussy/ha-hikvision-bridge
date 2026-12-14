@@ -545,6 +545,7 @@ class HikvisionCameraAudioStreamStatusSensor(BaseCameraAudioSensor, SensorEntity
                 "native_stream_frames": state.get("native_stream_frames"),
                 "native_stream_bytes": state.get("native_stream_bytes"),
                 "native_stream_restart_count": state.get("native_stream_restart_count"),
+                **(self.coordinator.sentinel.summary() if hasattr(self.coordinator, "sentinel") else {}),
             }
         )
         return attrs

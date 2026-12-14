@@ -345,7 +345,7 @@ class EntityAndMetadataTests(unittest.TestCase):
 
     def test_manifest_and_hacs_metadata(self):
         manifest = json.loads((ROOT / "custom_components/ha_hikvision_bridge/manifest.json").read_text())
-        self.assertEqual(manifest["version"], "1.2.0b2")
+        self.assertEqual(manifest["version"], "1.2.0b3")
         for field in ("documentation", "issue_tracker"):
             self.assertTrue(manifest[field].startswith("https://github.com/skstussy/ha-hikvision-bridge"))
         hacs = json.loads((ROOT / "hacs.json").read_text())

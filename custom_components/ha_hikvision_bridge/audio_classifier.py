@@ -37,7 +37,7 @@ class _SignalHeuristicAudioClassifier:
         if transient >= 0.58 and peak >= 0.9 and crest >= 2.4 and tail_avg <= avg * 0.92:
             confidence = min(0.99, 0.58 + (transient * 0.18) + (peak * 0.12) + min(crest / 10.0, 0.11))
             return {
-                "label": "gunshot",
+                "label": "impact",
                 "confidence": round(confidence, 3),
                 "metrics": {
                     "avg": round(avg, 4),
@@ -114,7 +114,13 @@ class HikvisionAudioClassifier:
     _YAMNET_SAMPLE_RATE = 16000
     _MAX_SECONDS = 4.8
     _EVENT_MAP: dict[str, tuple[str, ...]] = {
-        "gunshot": ("gunshot", "fireworks", "explosion"),
+        "gunshot": ("gunshot",),
+        "fireworks": ("fireworks", "firecracker"),
+        "birdsong": ("bird vocalization", "bird song", "chirp, tweet"),
+        "doorbell": ("doorbell", "ding-dong"),
+        "dog_bark": ("bark", "bow-wow"),
+        "siren": ("siren",),
+        "rain": ("rain on surface", "raindrop"),
         "impact": ("bang", "slam", "thud", "thump", "smash", "breaking", "shatter", "crash"),
         "scream": ("scream", "screaming", "shriek", "crying, sobbing", "wail"),
         "shout": ("shout", "yell", "bellow", "children shouting", "whoop"),

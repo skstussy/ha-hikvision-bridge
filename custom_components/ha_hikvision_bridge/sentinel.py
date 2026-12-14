@@ -1,0 +1,264 @@
+"""Opt-in recorder-wide sound monitoring. All audio stays on the HA host."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+import logging
+import time
+
+from .audio_model import HOP, WINDOW, load_model
+from .const import DOMAIN
+from .helpers import async_finish_cleanup
+
+_LOGGER = logging.getLogger(__name__)
+OPTION = "audio_sentinel_enabled"
+
+
+class AudioSentinel:
+    def __init__(self, coordinator):
+        self.c = coordinator
+        self.lock = asyncio.Lock()
+        self.task = None
+        self.status = "off"
+        self.sessions = {}
+        self.paused = set()
+        self.pending = {}
+        self.wake = asyncio.Event()
+        self.last = {}
+        self.dropped = 0
+
+    @property
+    def enabled(self):
+        return self.task is not None and not self.task.done()
+
+    def start(self):
+        if not self.enabled:
+            self.status = "loading"
+            self.paused.clear()
+            self.last.clear()
+            self.dropped = 0
+            self.task = self.c.entry.async_create_background_task(
+                self.c.hass, self._run(), "Hikvision Audio Sentinel"
+            )
+        self.c.async_update_listeners()
+
+    async def stop(self):
+        task, self.task = self.task, None
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self.pending.clear()
+        self.wake.clear()
+        self.status = "off"
+        await async_finish_cleanup(*(self._release(cam) for cam in list(self.sessions)))
+        self.c.async_update_listeners()
+
+    def pause(self, cam):
+        # A deliberate per-channel stop must win over the reconnect timer.
+        if self.enabled:
+            self.paused.add(cam)
+            self.pending.pop(cam, None)
+            session = self.sessions.get(cam)
+            if session:
+                state = session["state"]
+                state["sentinel"] = False
+                state["classifier_current"] = False
+                if (self.c.audio.get_state(cam) is state
+                        and self.c.audio.native_owner(cam) is session["owner"]):
+                    self.c.audio.set_classifier_enabled(cam, session["classifier"])
+                    if session["owned"]:
+                        self.c.audio.set_enabled(cam, session["enabled"])
+
+    async def _release(self, cam):
+        session = self.sessions.pop(cam, None)
+        self.pending.pop(cam, None)
+        if not session:
+            return
+        audio = self.c.audio
+        state = audio.get_state(cam)
+        if state is not session["state"] or audio.native_owner(cam) not in (None, session["owner"]):
+            return
+        state["sentinel"] = False
+        state["classifier_current"] = False
+        if cam not in self.paused:
+            audio.set_classifier_enabled(cam, session["classifier"])
+        if session["owned"]:
+            if cam not in self.paused:
+                audio.set_enabled(cam, session["enabled"])
+            await audio.async_stop_native_stream(cam, only_current=True)
+
+    async def _attach(self, cam):
+        audio = self.c.audio
+        if not self.enabled or cam in self.paused or self.c.entry_state != "ready":
+            return
+        camera = self.c.media_camera(cam)
+        if (not camera or camera.get("online") is False or not camera.get("identity_revision")
+                or camera.get("card_visible") is False or not self.c.last_update_success):
+            return
+        audio.ensure_camera(cam)
+        state = audio.get_state(cam)
+        owner = audio.native_owner(cam)
+        owned = owner is None
+        session = dict(state=state, owned=owned, enabled=state["enabled"],
+                       classifier=state["classifier_enabled"], revision=camera["identity_revision"],
+                       samples=[], cooldown={}, analysed=0)
+        if owned:
+            await self.c.async_start_native_audio_stream(
+                cam, ffmpeg_path=self.c.entry.options.get("ffmpeg_path") or "ffmpeg",
+                enable_classifier=True,
+            )
+        elif not state["enabled"] or audio.get_classifier_sample_rate(cam) != 16000:
+            return  # Never replace a deliberately disabled or incompatible tap.
+        else:
+            audio.set_classifier_enabled(cam, True)
+        session["owner"] = audio.native_owner(cam)
+        session["generation"] = state["generation"]
+        self.sessions[cam] = session
+        state["sentinel"] = True
+        state["classifier_current"] = False
+        audio.set_classifier_runtime_state(cam, status="ready", backend="yamnet", error=None)
+
+    def _current(self, cam, session):
+        audio = self.c.audio
+        state = session["state"]
+        return (
+            self.enabled and self.sessions.get(cam) is session and cam not in self.paused
+            and self.c.entry_state == "ready" and audio.get_state(cam) is state
+            and state["generation"] == session["generation"] and state["enabled"]
+            and state["classifier_enabled"] and not state.get("native_stream_revoked")
+            and state["native_stream_status"] == "running"
+            and audio.native_owner(cam) is session["owner"]
+            and self.c.media_camera(cam).get("identity_revision") == session["revision"]
+            and self.c.media_camera(cam).get("online") is not False
+        )
+
+    async def _reconcile(self):
+        if self.c.entry_state != "ready" or self.c.recorder_mismatch:
+            return
+        audio = self.c.audio
+        now = time.time()
+        for cam, session in list(self.sessions.items()):
+            state = session["state"]
+            last = max(state["native_stream_last_audio_ts"], state["native_stream_started_ts"])
+            if (cam in self.paused or audio.native_owner(cam) is not session["owner"]
+                    or self.c.media_camera(cam).get("identity_revision") != session["revision"]
+                    or self.c.media_camera(cam).get("online") is False
+                    or not state["enabled"] or not state["classifier_enabled"]
+                    or (session["owned"] and now - last > 25)):
+                await self._release(cam)
+        for camera in self.c.data.get("cameras", []):
+            cam = str(camera["id"])
+            if cam in self.sessions:
+                continue
+            try:
+                await self._attach(cam)
+            except Exception as err:
+                _LOGGER.debug("Audio Sentinel channel %s unavailable (%s)", cam, type(err).__name__)
+        if self.status == "retrying":
+            self.status = "running"
+        self.c.async_update_listeners()
+
+    async def _run(self):
+        while True:
+            try:
+                path = self.c.hass.config.path(".storage", DOMAIN)
+                model = await self.c.hass.async_add_executor_job(load_model, path)
+                break
+            except Exception as err:
+                self.status = "model_error"
+                _LOGGER.warning("Audio Sentinel model unavailable (%s), retrying in 5 minutes", type(err).__name__)
+                self.c.async_update_listeners()
+                await asyncio.sleep(300)
+        self.status = "running"
+        next_check = 0
+        while True:
+            try:
+                if time.monotonic() >= next_check:
+                    await self._reconcile()
+                    next_check = time.monotonic() + 10
+                if not self.pending:
+                    self.wake.clear()
+                    async with asyncio.timeout(max(0, next_check - time.monotonic())):
+                        await self.wake.wait()
+                    continue
+                cam = next(iter(self.pending))
+                session, generation, window = self.pending.pop(cam)
+                if generation != session["state"]["generation"] or not self._current(cam, session):
+                    continue
+                scores = await self.c.hass.async_add_executor_job(model.classify, window)
+                if generation == session["state"]["generation"] and self._current(cam, session):
+                    self._publish(cam, session, scores)
+            except TimeoutError:
+                continue
+            except Exception as err:
+                self.status = "retrying"
+                _LOGGER.warning("Audio Sentinel retrying after %s", type(err).__name__)
+                self.c.async_update_listeners()
+                await asyncio.sleep(5)
+
+    def feed(self, cam, samples):
+        """Only native PCM enters the model. Keep at most one queued window per camera."""
+        session = self.sessions.get(cam)
+        if not session:
+            return
+        if session["state"]["generation"] != session["generation"]:
+            session["generation"] = session["state"]["generation"]
+            session["samples"].clear()
+        if not self._current(cam, session):
+            return
+        buf = session["samples"]
+        buf.extend(samples)
+        while len(buf) >= WINDOW:
+            if cam in self.pending:
+                self.dropped += 1
+            self.pending[cam] = session, session["generation"], buf[:WINDOW]
+            del buf[:HOP]
+            self.wake.set()
+
+    def _publish(self, cam, session, scores):
+        self.status = "running"
+        now = time.time()
+        session["analysed"] = now
+        conf = self.c.audio.get_config(cam)
+        threshold = float(conf["classifier_threshold"])
+        accepted = [(key, score) for key, score in scores.items() if score > 0 and score >= threshold]
+        label, score = max(scores.items(), key=lambda item: item[1])
+        state = session["state"]
+        before = state["classifier_current"], state["classifier_label"]
+        self.c.audio.update_classifier_result(
+            cam, label=label if accepted else "ambient", confidence=score if accepted else 0.0,
+            accepted=bool(accepted), source="yamnet", backend="yamnet",
+        )
+        changed = before != (state["classifier_current"], state["classifier_label"])
+        for key, value in sorted(accepted, key=lambda item: item[1]):
+            if time.monotonic() < session["cooldown"].get(key, 0):
+                continue
+            session["cooldown"][key] = time.monotonic() + float(conf["classifier_rearm_seconds"])
+            payload = {
+                **self.c._event_identity(cam), "channel": cam, "label": key,
+                "camera_name": self.c.media_camera(cam).get("name") or f"Camera {cam}",
+                "confidence": round(value, 4), "threshold": threshold, "backend": "yamnet",
+                "source": "yamnet", "sentinel": True,
+            }
+            self.last = dict(label=key, channel=cam, confidence=payload["confidence"], timestamp=now)
+            self.c.hass.bus.async_fire(f"{DOMAIN}_audio_detected", payload)
+            if key == "gunshot":
+                state["last_gunshot_ts"] = now
+                self.c.hass.bus.async_fire(f"{DOMAIN}_gunshot_detected", payload)
+            changed = True
+        if changed:
+            self.c.async_update_listeners()
+
+    def summary(self):
+        now = time.time()
+        channels = [str(cam["id"]) for cam in self.c.data.get("cameras", [])]
+        listening = [cam for cam, s in self.sessions.items()
+                     if self._current(cam, s) and 0 <= now - s["analysed"] < 15]
+        return {
+            "sentinel_enabled": self.enabled, "sentinel_status": self.status,
+            "sentinel_total": len(channels), "sentinel_listening": listening,
+            "sentinel_missing": [cam for cam in channels if cam not in listening] if self.enabled else [],
+            "sentinel_last": dict(self.last), "sentinel_dropped": self.dropped,
+        }
