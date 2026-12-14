@@ -7,6 +7,7 @@ from ipaddress import ip_address
 from typing import Any
 
 from homeassistant.core import callback
+from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import (
     DEFAULT_STREAM_PROFILE,
@@ -130,17 +131,27 @@ def get_dvr_serial(coordinator, entry) -> str:
     return serial or entry.data.get("host", "unknown_dvr")
 
 
-def build_camera_device_info(dvr_serial: str, cam: dict[str, Any]) -> dict[str, Any]:
+def build_camera_device_info(
+    dvr_serial: str, cam: dict[str, Any], recorder_device_id: str | None
+) -> DeviceInfo:
+    """Link to the registered recorder without changing channel identifiers."""
     cam_id = str(cam.get("id", "unknown"))
-    return {
+    info = {
         "identifiers": {(DOMAIN, f"{dvr_serial}_cam_{cam_id}")},
         "name": cam.get("name") or f"Camera {cam_id}",
         "manufacturer": "Hikvision",
         "model": cam.get("model") or None,
         "sw_version": cam.get("firmware_version") or None,
         "serial_number": cam.get("serial_number") or f"channel_{cam_id}",
-        "via_device": (DOMAIN, dvr_serial),
     }
+    # Core 2026.8 added via_device_id to the TypedDict. Newer Core uses
+    # a dataclass and can reject via_device when processing a batch.
+    fields = getattr(DeviceInfo, "__annotations__", {})
+    if "via_device" in fields and "via_device_id" not in fields:
+        info["via_device"] = (DOMAIN, dvr_serial)
+    elif recorder_device_id:
+        info["via_device_id"] = recorder_device_id
+    return DeviceInfo(**info)
 
 
 def _quote_credentials(username: str, password: str) -> tuple[str, str]:

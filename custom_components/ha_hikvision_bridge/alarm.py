@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 
 from aiohttp import ClientError, ClientTimeout
 
@@ -44,6 +45,12 @@ async def iter_alerts(content):
                 break
             del buffer[: start.start()]
             end = _END.search(buffer)
+            # A damaged multipart section may lack its closing tag. Do not
+            # discard the next complete alert along with that broken frame.
+            restart = _START.search(buffer, 1, end.start() if end else len(buffer))
+            if restart:
+                del buffer[: restart.start()]
+                continue
             if end is None:
                 if len(buffer) > 512 * 1024:
                     buffer.clear()
@@ -95,6 +102,8 @@ def apply_alert(coordinator, xml):
             "last_event_type": kind,
             "last_event_channel": channel,
             "last_event_state": state,
+            "last_event_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "alarm_events_applied": coordinator._alarm_states.get("alarm_events_applied", 0) + 1,
         }
     )
     coordinator.async_update_listeners()
@@ -124,10 +133,18 @@ async def listen(coordinator):
                         continue
                     if response.status != 200:
                         break
-                    states["stream_connected"] = True
+                    states.update(
+                        stream_connected=True,
+                        stream_connected_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        alarm_messages_received=0,
+                        alarm_events_applied=0,
+                    )
                     coordinator.async_update_listeners()
                     async for xml in iter_alerts(response.content):
                         delay = 2
+                        # Count parsed notifications, including unsupported types.
+                        # The next normal poll publishes counts for ignored messages.
+                        states["alarm_messages_received"] = states.get("alarm_messages_received", 0) + 1
                         apply_alert(coordinator, xml)
                     break
         except (ClientError, TimeoutError, OSError, ValueError):

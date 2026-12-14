@@ -284,7 +284,7 @@ def _create_parent_dvr_device(
     dvr_serial = get_dvr_serial(coordinator, entry)
     device_registry = dr.async_get(hass)
 
-    device_registry.async_get_or_create(
+    recorder = device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, dvr_serial)},
         manufacturer=safe_find_text(device_xml, "manufacturer", "Hikvision") or "Hikvision",
@@ -294,6 +294,7 @@ def _create_parent_dvr_device(
         serial_number=dvr_serial,
         sw_version=safe_find_text(device_xml, "firmwareVersion"),
     )
+    coordinator.recorder_device_id = recorder.id
 
 
 TRUSTED_DEFAULTS = {

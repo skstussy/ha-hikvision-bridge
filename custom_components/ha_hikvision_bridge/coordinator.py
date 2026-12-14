@@ -178,6 +178,7 @@ def _inject_rtsp_playback_window(
 
 class HikvisionCoordinator(DataUpdateCoordinator):
     entry_state = "ready"
+    recorder_device_id: str | None = None
     expected_serial: str | None = None
     recorder_mismatch = False
     _resume_alerts = False

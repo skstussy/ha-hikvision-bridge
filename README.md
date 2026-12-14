@@ -41,13 +41,14 @@
 - Optional video object detection and YAMNet audio classification require separately installed runtimes.
 - 🔜 Reboot testing and walkie-talkie features remain on the roadmap
 
-## 1.2.0b1 prerelease
+## 1.2.0b2 prerelease
 
-Back up Home Assistant before testing. Enable prereleases in HACS for both repositories.
-Install the integration first, restart Home Assistant, then install
+This update fixes camera registration when Home Assistant rejects the deprecated
+`via_device` field. Back up Home Assistant, update HA Hikvision Bridge in HACS
+with prereleases enabled, then restart Home Assistant. Keep your current recorder
+entry and dashboard YAML. If you already have
 [Bridge Card 1.7.0b1](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b1)
-and refresh the dashboard. Hardware and optional AI runtime validation are pending.
-See the [upgrade notes](docs/release-notes-1.2.0b1.md).
+installed, no card update is needed. See the [upgrade notes](docs/release-notes-1.2.0b2.md).
 
 ## Changes for existing installations
 

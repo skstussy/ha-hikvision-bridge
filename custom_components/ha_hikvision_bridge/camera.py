@@ -3,7 +3,6 @@ from __future__ import annotations
 from aiohttp import ClientError
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
 from .const import (
@@ -104,7 +103,7 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
 
     @property
     def device_info(self):
-        return DeviceInfo(**build_camera_device_info(self._dvr_serial, self._cam()))
+        return build_camera_device_info(self._dvr_serial, self._cam(), self.coordinator.recorder_device_id)
 
     @property
     def extra_state_attributes(self):

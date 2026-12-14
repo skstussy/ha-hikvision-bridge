@@ -111,7 +111,7 @@ class BaseCameraBinary(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def device_info(self) -> DeviceInfo:
-        return DeviceInfo(**build_camera_device_info(self._dvr_serial, self._cam()))
+        return build_camera_device_info(self._dvr_serial, self._cam(), self.coordinator.recorder_device_id)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -442,11 +442,16 @@ class HikvisionNVRAlarmStreamBinary(BaseNVRBinary):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        states = self._alarm_states()
         return {
             **super().extra_state_attributes,
-            "last_event_type": self._alarm_states().get("last_event_type"),
-            "last_event_channel": self._alarm_states().get("last_event_channel"),
-            "last_event_state": self._alarm_states().get("last_event_state"),
+            "stream_connected_at": states.get("stream_connected_at"),
+            "alarm_messages_received": states.get("alarm_messages_received", 0),
+            "alarm_events_applied": states.get("alarm_events_applied", 0),
+            "last_event_type": states.get("last_event_type"),
+            "last_event_channel": states.get("last_event_channel"),
+            "last_event_state": states.get("last_event_state"),
+            "last_event_at": states.get("last_event_at"),
             "alarm_inventory_available": self.coordinator.data.get("alarm_inventory_available"),
             "alarm_input_ids": [item["id"] for item in self.coordinator.data.get("alarm_inputs", [])],
         }

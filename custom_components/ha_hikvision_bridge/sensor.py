@@ -101,7 +101,7 @@ class BaseCameraEntity(CoordinatorEntity):
 
     @property
     def device_info(self):
-        return DeviceInfo(**build_camera_device_info(self._dvr_serial, self._cam()))
+        return build_camera_device_info(self._dvr_serial, self._cam(), self.coordinator.recorder_device_id)
 
 
 class BaseCameraAudioSensor(CoordinatorEntity):
@@ -135,7 +135,7 @@ class BaseCameraAudioSensor(CoordinatorEntity):
 
     @property
     def device_info(self):
-        return DeviceInfo(**build_camera_device_info(self._dvr_serial, self._cam()))
+        return build_camera_device_info(self._dvr_serial, self._cam(), self.coordinator.recorder_device_id)
 
     @property
     def native_value(self):
@@ -195,7 +195,7 @@ class BaseCameraVideoSensor(CoordinatorEntity):
 
     @property
     def device_info(self):
-        return DeviceInfo(**build_camera_device_info(self._dvr_serial, self._cam()))
+        return build_camera_device_info(self._dvr_serial, self._cam(), self.coordinator.recorder_device_id)
 
     @property
     def native_value(self):
