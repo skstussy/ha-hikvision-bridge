@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from contextlib import suppress
 import logging
 import time
@@ -13,11 +14,24 @@ from .helpers import async_finish_cleanup
 
 _LOGGER = logging.getLogger(__name__)
 OPTION = "audio_sentinel_enabled"
+CHANNELS_OPTION = "audio_sentinel_channels"
+
+
+def _timed_classify(model, window):
+    """Measure inference on the worker, independently of HA scheduling delays."""
+    started = time.perf_counter()
+    scores = model.classify(window)
+    return scores, started, time.perf_counter()
 
 
 class AudioSentinel:
     def __init__(self, coordinator):
         self.c = coordinator
+        saved = getattr(coordinator.entry, "options", {}).get(CHANNELS_OPTION, "all")
+        # Only an explicit "all" (or a legacy entry) includes newly discovered cameras.
+        self.channels = None if saved == "all" else frozenset(
+            map(str, saved if isinstance(saved, (list, tuple)) else [])
+        )
         self.lock = asyncio.Lock()
         self.task = None
         self.status = "off"
@@ -27,10 +41,30 @@ class AudioSentinel:
         self.wake = asyncio.Event()
         self.last = {}
         self.dropped = 0
+        self.windows = 0
+        self.analysed = 0
+        self._timings = deque(maxlen=32)
+        self._averages = {}
 
     @property
     def enabled(self):
         return self.task is not None and not self.task.done()
+
+    def includes(self, cam):
+        return self.channels is None or str(cam) in self.channels
+
+    async def select_channels(self, channels):
+        """Called under lock. Retain existing taps and invalidate removed work first."""
+        self.channels = None if channels == "all" else frozenset(channels)
+        if self.last and not self.includes(self.last["channel"]):
+            self.last.clear()
+        if self.enabled:
+            for cam in list(self.sessions):
+                if not self.includes(cam):
+                    await self._release(cam)
+            if self.status in ("running", "retrying"):
+                await self._reconcile()
+        self.c.async_update_listeners()
 
     def start(self):
         if not self.enabled:
@@ -38,6 +72,10 @@ class AudioSentinel:
             self.paused.clear()
             self.last.clear()
             self.dropped = 0
+            self.windows = 0
+            self.analysed = 0
+            self._timings.clear()
+            self._averages.clear()
             self.task = self.c.entry.async_create_background_task(
                 self.c.hass, self._run(), "Hikvision Audio Sentinel"
             )
@@ -57,7 +95,7 @@ class AudioSentinel:
 
     def pause(self, cam):
         # A deliberate per-channel stop must win over the reconnect timer.
-        if self.enabled:
+        if self.enabled and self.includes(cam):
             self.paused.add(cam)
             self.pending.pop(cam, None)
             session = self.sessions.get(cam)
@@ -91,7 +129,7 @@ class AudioSentinel:
 
     async def _attach(self, cam):
         audio = self.c.audio
-        if not self.enabled or cam in self.paused or self.c.entry_state != "ready":
+        if not self.enabled or not self.includes(cam) or cam in self.paused or self.c.entry_state != "ready":
             return
         camera = self.c.media_camera(cam)
         if (not camera or camera.get("online") is False or not camera.get("identity_revision")
@@ -124,7 +162,7 @@ class AudioSentinel:
         audio = self.c.audio
         state = session["state"]
         return (
-            self.enabled and self.sessions.get(cam) is session and cam not in self.paused
+            self.enabled and self.includes(cam) and self.sessions.get(cam) is session and cam not in self.paused
             and self.c.entry_state == "ready" and audio.get_state(cam) is state
             and state["generation"] == session["generation"] and state["enabled"]
             and state["classifier_enabled"] and not state.get("native_stream_revoked")
@@ -150,7 +188,7 @@ class AudioSentinel:
                 await self._release(cam)
         for camera in self.c.data.get("cameras", []):
             cam = str(camera["id"])
-            if cam in self.sessions:
+            if cam in self.sessions or not self.includes(cam):
                 continue
             try:
                 await self._attach(cam)
@@ -176,7 +214,8 @@ class AudioSentinel:
         while True:
             try:
                 if time.monotonic() >= next_check:
-                    await self._reconcile()
+                    async with self.lock:
+                        await self._reconcile()
                     next_check = time.monotonic() + 10
                 if not self.pending:
                     self.wake.clear()
@@ -184,11 +223,16 @@ class AudioSentinel:
                         await self.wake.wait()
                     continue
                 cam = next(iter(self.pending))
-                session, generation, window = self.pending.pop(cam)
+                session, generation, window, queued = self.pending.pop(cam)
                 if generation != session["state"]["generation"] or not self._current(cam, session):
                     continue
-                scores = await self.c.hass.async_add_executor_job(model.classify, window)
+                submitted = time.perf_counter()
+                scores, started, finished = await self.c.hass.async_add_executor_job(
+                    _timed_classify, model, window
+                )
+                resumed = time.perf_counter()
                 if generation == session["state"]["generation"] and self._current(cam, session):
+                    self._record_timing(queued, submitted, started, finished, resumed)
                     self._publish(cam, session, scores)
             except TimeoutError:
                 continue
@@ -197,6 +241,19 @@ class AudioSentinel:
                 _LOGGER.warning("Audio Sentinel retrying after %s", type(err).__name__)
                 self.c.async_update_listeners()
                 await asyncio.sleep(5)
+
+    def _record_timing(self, queued, submitted, started, finished, resumed):
+        self.analysed += 1
+        self._timings.append((submitted - queued, started - submitted,
+                              finished - started, resumed - finished))
+        # Calculate once per result, not on every channel's sensor read.
+        self._averages = {
+            key: round(1000 * sum(values) / len(values), 1)
+            for key, values in zip(
+                ("queue_ms", "executor_wait_ms", "model_ms", "resume_ms"),
+                zip(*self._timings, strict=True), strict=True
+            )
+        }
 
     def feed(self, cam, samples):
         """Only native PCM enters the model. Keep at most one queued window per camera."""
@@ -211,9 +268,10 @@ class AudioSentinel:
         buf = session["samples"]
         buf.extend(samples)
         while len(buf) >= WINDOW:
+            self.windows += 1
             if cam in self.pending:
                 self.dropped += 1
-            self.pending[cam] = session, session["generation"], buf[:WINDOW]
+            self.pending[cam] = session, session["generation"], buf[:WINDOW], time.perf_counter()
             del buf[:HOP]
             self.wake.set()
 
@@ -253,12 +311,20 @@ class AudioSentinel:
 
     def summary(self):
         now = time.time()
-        channels = [str(cam["id"]) for cam in self.c.data.get("cameras", [])]
+        available = [str(cam["id"]) for cam in self.c.data.get("cameras", [])]
+        channels = available if self.channels is None else sorted(self.channels)
         listening = [cam for cam, s in self.sessions.items()
                      if self._current(cam, s) and 0 <= now - s["analysed"] < 15]
         return {
             "sentinel_enabled": self.enabled, "sentinel_status": self.status,
+            "sentinel_channels": "all" if self.channels is None else channels,
+            "sentinel_available": available,
             "sentinel_total": len(channels), "sentinel_listening": listening,
             "sentinel_missing": [cam for cam in channels if cam not in listening] if self.enabled else [],
             "sentinel_last": dict(self.last), "sentinel_dropped": self.dropped,
+            "sentinel_diagnostics": {
+                "windows": self.windows, "analysed": self.analysed,
+                "pending": len(self.pending), "timing_samples": len(self._timings),
+                **self._averages,
+            },
         }

@@ -107,6 +107,83 @@ class SentinelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e.args[1]["label"] for e in self.c.hass.bus.async_fire.call_args_list],
                          ["birdsong","dog_bark"])
 
+    async def test_diagnostics_count_replaced_windows_and_reset_on_restart(self):
+        await self.start()
+        self.s.feed("1", [0] * (model.WINDOW + 2 * model.HOP))
+        snapshot = self.s.summary()
+        info = snapshot["sentinel_diagnostics"]
+        self.assertEqual(snapshot["sentinel_dropped"], 2)
+        self.assertEqual(info, {"windows": 3, "analysed": 0, "pending": 1, "timing_samples": 0})
+        await until(lambda: self.s.summary()["sentinel_diagnostics"]["analysed"] == 1)
+        done = self.s.summary()["sentinel_diagnostics"]
+        self.assertEqual(done["pending"], 0)
+        self.assertEqual(done["timing_samples"], 1)
+        for name in ("model_ms", "executor_wait_ms", "resume_ms", "queue_ms"):
+            self.assertGreaterEqual(done[name], 0)
+        await self.s.stop()
+        await self.start()
+        reset = self.s.summary()["sentinel_diagnostics"]
+        self.assertEqual(reset, {"windows": 0, "analysed": 0, "pending": 0, "timing_samples": 0})
+        self.assertEqual(self.s.summary()["sentinel_dropped"], 0)
+
+    async def test_diagnostics_separate_scheduling_from_model_time(self):
+        self.s._record_timing(0, 1, 2, 3, 4)
+        for _ in range(32):
+            self.s._record_timing(0, .1, .102, .134, .14)
+        info = self.s.summary()["sentinel_diagnostics"]
+        self.assertEqual(info["timing_samples"], 32)
+        self.assertEqual(info["analysed"], 33)
+        self.assertEqual(info["queue_ms"], 100)
+        self.assertEqual(info["executor_wait_ms"], 2)
+        self.assertEqual(info["model_ms"], 32)
+        self.assertEqual(info["resume_ms"], 6)
+
+    async def test_subset_survives_restart_and_ignores_new_channels(self):
+        self.c.entry.options["audio_sentinel_channels"] = ["2", "7"]
+        self.s = self.c.sentinel = t.m.AudioSentinel(self.c)
+        self.addAsyncCleanup(self.s.stop)
+        await self.start(2)
+        self.assertEqual(set(self.s.sessions), {"2", "7"})
+        self.assertEqual(self.s.summary()["sentinel_total"], 2)
+        self.assertEqual(self.s.summary()["sentinel_missing"], ["2", "7"])
+        await self.send(["2"])
+        await until(lambda: self.s.summary()["sentinel_listening"] == ["2"])
+        self.assertEqual(self.s.summary()["sentinel_missing"], ["7"])
+        await self.s.select_channels("all")
+        await until(lambda: len(self.s.sessions) == 8)
+        self.assertEqual(self.s.summary()["sentinel_channels"], "all")
+
+    async def test_changing_subset_keeps_shared_taps_and_releases_removed_ones(self):
+        await self.c.async_start_native_audio_stream("1", enable_classifier=False)
+        await self.start()
+        original = self.c.audio.native_owner("1")
+        retained = self.c.audio.native_owner("4")
+        await self.s.select_channels(["4"])
+        self.assertEqual(list(self.s.sessions), ["4"])
+        self.assertEqual(set(self.c.audio._native_tasks), {"1", "4"})
+        self.assertIs(original, self.c.audio.native_owner("1"))
+        self.assertFalse(self.c.audio.get_state("1")["classifier_enabled"])
+        self.assertIs(retained, self.c.audio.native_owner("4"))
+        await self.s._reconcile()
+        self.assertEqual(list(self.s.sessions), ["4"])
+
+    async def test_removed_camera_cannot_publish_inflight_result(self):
+        await self.start()
+        gate = asyncio.Event()
+        entered = asyncio.Event()
+        async def hold(fn, *args):
+            entered.set()
+            await gate.wait()
+            return fn(*args)
+        self.c.hass.async_add_executor_job = hold
+        self.s.feed("1", [0] * model.WINDOW)
+        await asyncio.wait_for(entered.wait(), 2)
+        await self.s.select_channels(["2"])
+        gate.set()
+        self.s.feed("2", [0] * model.WINDOW)
+        await until(lambda: self.classifier.classify.call_count == 2)
+        self.assertEqual([call.args[1]["channel"] for call in self.c.hass.bus.async_fire.call_args_list], ["2"])
+
     async def test_stopped_channel_is_not_restarted_by_reconnect(self):
         await self.start()
         self.s.pause("2")
@@ -163,6 +240,27 @@ class SentinelTests(unittest.IsolatedAsyncioTestCase):
 
 class SentinelServices(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = t.release.ServiceTests.asyncSetUp
+
+    async def test_subset_validates_before_writing_and_deduplicates(self):
+        handler, schema = self.registered["audio_sentinel"]
+        service = NS(lock=asyncio.Lock(), start=Mock(), stop=AsyncMock(), select_channels=AsyncMock())
+        self.coordinator.sentinel = service
+        self.hass.config_entries = NS(async_update_entry=Mock())
+        self.hass.auth = NS(async_get_user=AsyncMock(return_value=NS(is_admin=True, is_active=True)))
+        async def apply(channels):
+            await handler(NS(context=NS(user_id="user"), service="audio_sentinel",
+                             data=schema({"enabled": True, "channels": channels})))
+        for bad in ([], ["42"], ["1", "42"]):
+            with self.assertRaises(t.release.services.ServiceValidationError):
+                await apply(bad)
+        self.hass.config_entries.async_update_entry.assert_not_called()
+        service.start.assert_not_called()
+        await apply([1, "1"])
+        service.select_channels.assert_awaited_once_with(["1"])
+        self.assertEqual(self.hass.config_entries.async_update_entry.call_args.kwargs["options"]
+                         ["audio_sentinel_channels"], ["1"])
+        await apply("all")
+        service.select_channels.assert_awaited_with("all")
 
     async def test_recorder_scope_persistence_and_permissions(self):
         handler, schema = self.registered["audio_sentinel"]

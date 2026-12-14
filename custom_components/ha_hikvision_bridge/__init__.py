@@ -49,7 +49,7 @@ from .const import (
 )
 from .coordinator import HikvisionCoordinator
 from .helpers import get_dvr_serial, safe_find_text
-from .sentinel import OPTION as SENTINEL_OPTION
+from .sentinel import CHANNELS_OPTION, OPTION as SENTINEL_OPTION
 from .websocket import (
     async_handle_get_debug_events,
     async_handle_get_isapi_catalog,
@@ -590,17 +590,28 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             _check_entry(hass, key, coordinator)
             enabled = call.data["enabled"]
             entry = coordinator.entry
-            hass.config_entries.async_update_entry(entry, options={**entry.options, SENTINEL_OPTION: enabled})
+            options = {**entry.options, SENTINEL_OPTION: enabled}
+            selection = call.data.get("channels")
+            if selection is not None:
+                if selection != "all":
+                    available = {str(cam["id"]) for cam in coordinator.data.get("cameras", [])}
+                    selection = sorted({str(channel) for channel in selection})
+                    if not selection or not set(selection) <= available:
+                        raise ServiceValidationError("Choose at least one valid channel on this recorder")
+                options[CHANNELS_OPTION] = selection
+            hass.config_entries.async_update_entry(entry, options=options)
+            if not enabled:
+                await sentinel.stop()
+            if selection is not None:
+                await sentinel.select_channels(selection)
             if enabled:
                 sentinel.start()
-            else:
-                await sentinel.stop()
 
     async def audio_start_stream_service(call: ServiceCall) -> None:
         coordinator = await _resolve_coordinator(call)
         channel = str(call.data["channel"])
         sentinel = getattr(coordinator, "sentinel", None)
-        if sentinel and sentinel.enabled and channel not in sentinel.paused:
+        if sentinel and sentinel.enabled and sentinel.includes(channel) and channel not in sentinel.paused:
             raise ServiceValidationError("Stop Audio Sentinel before changing an active channel's audio stream")
         await coordinator.async_start_native_audio_stream(
             channel,
@@ -796,7 +807,10 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         service_domain,
         SERVICE_AUDIO_SENTINEL,
         audio_sentinel_service,
-        schema=vol.Schema({vol.Optional("entry_id"): cv.string, vol.Required("enabled"): cv.boolean}),
+        schema=vol.Schema({
+            vol.Optional("entry_id"): cv.string, vol.Required("enabled"): cv.boolean,
+            vol.Optional("channels"): vol.Any("all", [vol.Any(str, int)]),
+        }),
     )
     hass.services.async_register(
         service_domain,

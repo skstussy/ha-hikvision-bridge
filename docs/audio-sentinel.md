@@ -1,14 +1,23 @@
 # Recorder-wide Audio Sentinel
 
-Use **More → Audio → Enable for all cameras** in card 1.7.0b5 or later. Alternatively, call this action as an administrator or from an automation. Set `enabled` to `false` to stop. Supply `entry_id` if you have multiple recorders.
+On the full card, open **Sentinel → Choose cameras**. Clear the selection, check the microphones to include and select **Start monitoring** or **Apply selection**. Select **All cameras, including new ones** to include future cameras automatically. Checking individual channels saves those recorder channel numbers, even if you check every current camera. A replacement camera on a selected channel will also be monitored. Use **Stop Audio Sentinel** to stop monitoring without forgetting the selection. Previously enabled recorders keep their existing all-camera setting after upgrading.
+
+Alternatively, call this action as an administrator or from an automation. Set `enabled` to `false` to stop. Supply `entry_id` if you have multiple recorders.
 
 ```yaml
 action: ha_hikvision_bridge.audio_sentinel
 data:
   enabled: true
+  channels: [1, 4, 5]
 ```
 
-The switch persists after a restart. It covers current and newly discovered channels on that recorder. Use only where you have permission to monitor audio. Individual Start monitoring and Enable classifier controls remain available separately when the group is off. Existing compatible 16 kHz taps can be reused. An explicit individual stop excludes that channel until the group restarts. Recorder-wide monitoring uses the active stream and can fall back to another profile when the recorder reports no audio on the active profile.
+Use `channels: all` for all cameras. Omitting `channels` keeps the saved selection, which defaults to all for existing installations. An empty list or an unknown channel is rejected. The switch and selection persist after a restart. Use only where you have permission to monitor audio. Excluded cameras retain their separate monitoring controls. Existing compatible 16 kHz taps can be reused. Deselecting a camera releases streams started by Sentinel and leaves independent streams running. An explicit individual stop excludes that channel until the group restarts. Sentinel uses the active stream and can fall back to another profile when the recorder reports no audio on the active profile.
+
+## Check processing delays
+
+In Developer Tools → States, open an Audio Stream Status sensor. Each channel on the recorder shows the same `sentinel_diagnostics`. Compare two readings taken a minute apart. `windows` counts incoming analysis windows, `analysed` counts completed evaluations and `sentinel_dropped` counts windows replaced before processing. All three reset when Sentinel starts. Changing cameras while running retains the counters.
+
+Timings average up to 32 recent evaluations. `queue_ms` measures time in Sentinel's queue, `executor_wait_ms` measures the wait for a Home Assistant worker, `model_ms` measures classification and `resume_ms` measures the delay before the Home Assistant event loop resumes. A channel supplies a window every 480 ms. With eight channels the worker has about 60 ms per evaluation, including scheduling. If skipped windows increase rapidly, try fewer channels and compare the change in counters over the same interval.
 
 ## Trigger an automation
 

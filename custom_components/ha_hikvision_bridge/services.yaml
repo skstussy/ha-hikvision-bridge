@@ -368,15 +368,21 @@ audio_ingest_samples:
 
 
 audio_sentinel:
-  name: Audio Sentinel for all cameras
+  name: Audio Sentinel
   description: Start or stop local sound classification across one recorder. The setting survives restarts. Requires administrator access.
   fields:
     enabled:
-      name: Enable all-camera monitoring
+      name: Enable monitoring
       description: Download the verified model on first use and listen to available camera audio.
       required: true
       selector:
         boolean:
+    channels:
+      name: Camera channels
+      description: Supply a list of channel numbers, or all to include future cameras. Omit to keep the saved selection.
+      example: [1, 3]
+      selector:
+        object:
     entry_id:
       name: Recorder entry ID
       description: Required when more than one recorder is configured.

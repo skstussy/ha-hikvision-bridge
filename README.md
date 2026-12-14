@@ -38,13 +38,14 @@
 - ✅ Accent and tint synchronization fixes for storage panels
 - ✅ Professional documentation and support links in place
 - 🚧 NVR recording playback workflow actively in development
-- Optional video object detection and YAMNet audio classification require separately installed runtimes.
+- Recorder-wide Audio Sentinel runs YAMNet with NumPy. The separate single-camera classifier and optional video object detection have their own runtime requirements.
 - 🔜 Reboot testing and walkie-talkie features remain on the roadmap
 
-## 1.2.0b3 prerelease
+## 1.2.0b4 prerelease
 
-Audio Sentinel can listen to all cameras on a recorder and fire Home Assistant events for 30 kinds of sounds.
-Monitoring is off by default. See the [upgrade notes](docs/release-notes-1.2.0b3.md)
+Choose which recorder channels Audio Sentinel monitors in card 1.7.0b7. The selection survives restarts.
+Existing all-camera monitoring stays enabled after upgrade. New installations start with monitoring off.
+See the [upgrade notes](docs/release-notes-1.2.0b4.md)
 and [notification blueprint and setup](docs/audio-sentinel.md).
 
 ## Camera registration in 1.2.0b2
@@ -117,7 +118,7 @@ emitted for failed inference. There is no video heuristic fallback. Stop the
 monitor after a persistent setup failure; it otherwise retries at the configured
 cadence. Transient snapshot failures retry with a delay of up to a minute. For authentication errors or a missing endpoint, correct the settings and restart the monitor.
 
-Audio classification now attempts YAMNet through `numpy`, `tensorflow` and
+The separate single-camera classifier attempts YAMNet through `numpy`, `tensorflow` and
 `tensorflow_hub`, also imported lazily and not installed by this integration.
 The default TensorFlow Hub model can require an initial download. If YAMNet fails,
 signal heuristics still run; audio sensor attributes identify `signal_heuristic`
