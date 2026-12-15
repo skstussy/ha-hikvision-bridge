@@ -260,7 +260,17 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         )
         # Publish both edges before inference can yield to another ingestion.
         now = time.monotonic()
-        if before != tuple(state[key] for key in indicators) or now - state["last_publish"] >= 1:
+        if state.get("sentinel"):
+            # One recorder refresh already includes all listening channels.
+            # Preserve every binary edge between these shared refreshes.
+            if now - self.audio.last_sentinel_publish >= 1:
+                self.audio.last_sentinel_publish = now
+                self.async_update_listeners()
+            else:
+                for key, old in zip(indicators, before, strict=True):
+                    if old != state[key]:
+                        self.audio.publish_indicator(camera_id, key)
+        elif before != tuple(state[key] for key in indicators) or now - state["last_publish"] >= 1:
             state["last_publish"] = now
             self.async_update_listeners()
         if not classifier_eligible or state["inference_pending"] or state.get("sentinel"):

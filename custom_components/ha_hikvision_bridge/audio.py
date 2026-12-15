@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import struct
+from array import array
+import sys
 import time
 from collections import deque
 from typing import Any
@@ -12,11 +13,29 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from .helpers import async_finish_cleanup
 
 
+def _stream_warning(line: bytes) -> str:
+    """Only fixed descriptions may leave this function. FFmpeg can print credentials."""
+    line = line.lower()
+    for tokens, description in (
+        ((b"401 unauthorized", b"403 forbidden", b"authentication failed"), "Recorder rejected audio access"),
+        ((b"matches no streams", b"does not contain any stream"), "No audio track found"),
+        ((b"timed out", b"connection reset", b"connection refused", b"broken pipe"), "Recorder connection interrupted"),
+        ((b"missed ", b"packet loss", b"corrupt", b"bad cseq"), "Missing or damaged stream packets"),
+        ((b"non-monoton", b"invalid dts", b"invalid pts"), "Irregular stream timestamps"),
+        ((b"decod", b"invalid data"), "Stream decoder warning"),
+    ):
+        if any(token in line for token in tokens):
+            return description
+    return "FFmpeg reported a stream error"
+
+
 class HikvisionAudioManager:
     def __init__(self, hass, coordinator) -> None:
         self.hass = hass
         self.coordinator = coordinator
         self._state: dict[str, dict[str, Any]] = {}
+        self._indicator_listeners = {}
+        self.last_sentinel_publish = -float("inf")
         self._classifier_buffers: dict[str, deque] = {}
         self._config: dict[str, dict[str, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -90,6 +109,10 @@ class HikvisionAudioManager:
             "native_stream_profile": "active",
             "native_stream_source": None,
             "native_stream_error": None,
+            "native_stream_warning_count": 0,
+            "native_stream_last_warning": None,
+            "native_stream_last_warning_ts": 0.0,
+            "native_stream_dropped_chunks": 0,
             "native_stream_started_ts": 0.0,
             "native_stream_last_audio_ts": 0.0,
             "native_stream_restart_count": 0,
@@ -107,6 +130,23 @@ class HikvisionAudioManager:
 
     def get_state(self, camera_id: str) -> dict | None:
         return self._state.get(str(camera_id))
+
+    def subscribe_indicator(self, cam, key, callback):
+        """Let short audio pulses update just their HA binary sensor."""
+        pair = (str(cam), key)
+        listeners = self._indicator_listeners.setdefault(pair, set())
+        listeners.add(callback)
+
+        def remove():
+            listeners.discard(callback)
+            if not listeners and self._indicator_listeners.get(pair) is listeners:
+                del self._indicator_listeners[pair]
+
+        return remove
+
+    def publish_indicator(self, cam, key):
+        for callback in tuple(self._indicator_listeners.get((str(cam), key), ())):
+            callback()
 
     def get_config(self, camera_id: str) -> dict[str, Any]:
         self.ensure_camera(camera_id)
@@ -237,7 +277,12 @@ class HikvisionAudioManager:
         if not state["enabled"] or not samples:
             return None
 
-        signed_values = [self._normalize_waveform_sample(value) for value in samples]
+        # Native PCM already has a bounded signed range. Keep mixed service
+        # input on the original validation path.
+        if isinstance(samples, array) and samples.typecode == "h":
+            signed_values = [sample / 32768.0 for sample in samples]
+        else:
+            signed_values = [self._normalize_waveform_sample(value) for value in samples]
         values = [abs(sample) for sample in signed_values]
         level = sum(values) / len(values)
         peak = max(values)
@@ -360,6 +405,10 @@ class HikvisionAudioManager:
                 "native_stream_revoked": False,
                 "native_stream_status": "starting",
                 "native_stream_error": None,
+                "native_stream_warning_count": 0,
+                "native_stream_last_warning": None,
+                "native_stream_last_warning_ts": 0.0,
+                "native_stream_dropped_chunks": 0,
                 "native_stream_source": source or "rtsp",
                 "native_stream_profile": str(profile or "active"),
                 "native_stream_started_ts": time.time(),
@@ -548,6 +597,10 @@ class HikvisionAudioManager:
                     if queue.full():
                         queue.get_nowait()
                         queue.task_done()
+                        state["native_stream_dropped_chunks"] += 1
+                        state["warning_recovery_samples"] = 0
+                        if state.get("sentinel"):
+                            self.coordinator.sentinel.capture_gap(cam)
                     queue.put_nowait((generation, epoch, samples, boundary))
             # Only natural EOF drains the bounded queue. An explicit Stop
             # cancels capture and inference immediately.
@@ -585,6 +638,13 @@ class HikvisionAudioManager:
                             await self.coordinator.async_ingest_audio_samples(cam, samples[:1], False)
                             samples = samples[1:]
                         if samples:
+                            # A log line is not a failed stream. Clear its live
+                            # warning only after five seconds of decoded PCM.
+                            if (state["native_stream_status"] == "running" and state["native_stream_error"]
+                                    and state["native_stream_error"] == state["native_stream_last_warning"]):
+                                state["warning_recovery_samples"] += len(samples)
+                                if state["warning_recovery_samples"] >= 5 * self._config[cam]["native_sample_rate"]:
+                                    state["native_stream_error"] = None
                             if state.get("sentinel"):
                                 self.coordinator.sentinel.feed(cam, samples)
                             await self.coordinator.async_ingest_audio_samples(cam, samples)
@@ -611,29 +671,39 @@ class HikvisionAudioManager:
         if proc.stderr is None:
             return
         while True:
-            line = await proc.stderr.readline()
+            try:
+                line = await proc.stderr.readline()
+            except ValueError:
+                # StreamReader discards oversized lines. Keep draining the
+                # pipe so a noisy FFmpeg process cannot block capture.
+                line = b"oversized diagnostic"
             if not line:
                 return
-            text = line.decode(errors="ignore").strip()
-            if not text:
+            if not line.strip():
                 continue
-            self._state[str(camera_id)]["native_stream_error"] = "FFmpeg reported a stream error"
+            state = self._state[str(camera_id)]
+            if state["native_stream_status"] != "running":
+                continue
+            warning = _stream_warning(line)
+            state["native_stream_warning_count"] += 1
+            state["native_stream_last_warning"] = warning
+            state["native_stream_last_warning_ts"] = time.time()
+            state["native_stream_error"] = warning
+            state["warning_recovery_samples"] = 0
             self._debug_native(
                 str(camera_id),
                 "debug",
                 "audio_native_stream_stderr",
                 "ffmpeg stderr",
-                context={"stderr": "redacted"},
+                context={"warning": warning},
             )
 
-    def _decode_pcm16le(self, chunk: bytes) -> list[int]:
-        if len(chunk) < 2:
-            return []
-        usable = len(chunk) - (len(chunk) % 2)
-        if usable <= 0:
-            return []
-        count = usable // 2
-        return list(struct.unpack("<" + ("h" * count), chunk[:usable]))
+    def _decode_pcm16le(self, chunk: bytes) -> array:
+        samples = array("h")
+        samples.frombytes(chunk[:len(chunk) & ~1])
+        if sys.byteorder != "little":
+            samples.byteswap()
+        return samples
 
     def _normalize_waveform_sample(self, value: int | float) -> float:
         # ffmpeg emits signed PCM16 integers, including +/-1 near silence.

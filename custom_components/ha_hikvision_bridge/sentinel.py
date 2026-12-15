@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from contextlib import suppress
 import logging
+import math
 import time
 
 from .audio_model import DEFAULT_SOUNDS, HOP, SOUNDS, WINDOW, load_model
@@ -17,6 +18,7 @@ OPTION = "audio_sentinel_enabled"
 CHANNELS_OPTION = "audio_sentinel_channels"
 SOUNDS_OPTION = "audio_sentinel_sounds"
 FRESH_SECONDS = 15
+SAMPLE_RATE = 16000
 
 
 def _timed_classify(model, window):
@@ -51,6 +53,7 @@ class AudioSentinel:
         self.analysed = 0
         self._timings = deque(maxlen=32)
         self._averages = {}
+        self._hop = HOP
 
     @property
     def enabled(self):
@@ -94,6 +97,7 @@ class AudioSentinel:
             self.analysed = 0
             self._timings.clear()
             self._averages.clear()
+            self._hop = HOP
             self.task = self.c.entry.async_create_background_task(
                 self.c.hass, self._run(), "Hikvision Audio Sentinel"
             )
@@ -185,7 +189,7 @@ class AudioSentinel:
         owned = owner is None
         session = dict(state=state, owned=owned, enabled=state["enabled"],
                        classifier=state["classifier_enabled"], revision=camera["identity_revision"],
-                       samples=[], cooldown={}, analysed=0)
+                       samples=[], cooldown={}, analysed=0, fed=None)
         if owned:
             await self.c.async_start_native_audio_stream(
                 cam, ffmpeg_path=self.c.entry.options.get("ffmpeg_path") or "ffmpeg",
@@ -312,6 +316,21 @@ class AudioSentinel:
                 zip(*self._timings, strict=True), strict=True
             )
         }
+        # Two feeds at the default 480 ms step give the single worker 240 ms
+        # per inference. Under sustained load reduce overlap before losing
+        # whole windows. Never advance beyond the end of the previous window.
+        if len(self._timings) >= 8:
+            active = sum(s["fed"] is not None and resumed - s["fed"] < 2
+                         for s in self.sessions.values())
+            cost_ms = sum(self._averages[k] for k in ("executor_wait_ms", "model_ms", "resume_ms"))
+            step = math.ceil(cost_ms * max(1, active) * 1.1 * SAMPLE_RATE / 1000)
+            self._hop = min(WINDOW, max(HOP, step))
+            self._averages["step_ms"] = round(1000 * self._hop / SAMPLE_RATE, 1)
+
+    def capture_gap(self, cam):
+        """Do not combine PCM from opposite sides of a dropped capture block."""
+        if session := self.sessions.get(cam):
+            session["samples"].clear()
 
     def feed(self, cam, samples):
         """Only native PCM enters the model. Keep at most one queued window per camera."""
@@ -323,6 +342,7 @@ class AudioSentinel:
             session["samples"].clear()
         if not self._current(cam, session):
             return
+        session["fed"] = time.perf_counter()
         buf = session["samples"]
         buf.extend(samples)
         while len(buf) >= WINDOW:
@@ -330,7 +350,7 @@ class AudioSentinel:
             if cam in self.pending:
                 self.dropped += 1
             self.pending[cam] = session, session["generation"], buf[:WINDOW], time.perf_counter()
-            del buf[:HOP]
+            del buf[:self._hop]
             self.wake.set()
 
     @staticmethod

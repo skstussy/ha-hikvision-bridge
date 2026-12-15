@@ -75,6 +75,114 @@ class SentinelTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.s.pending)
         self.assertTrue(all(not self.c.audio.get_state(cam)["enabled"] for cam in cams))
 
+    async def test_slow_model_reduces_overlap_and_recovers(self):
+        await self.start()
+        # Only two of eight microphones have supplied audio. At 300 ms per
+        # inference the existing 480 ms cadence overloads a single worker.
+        for cam in ("1", "4"):
+            self.s.sessions[cam]["fed"] = 100
+        for _ in range(8):
+            self.s._record_timing(100, 100, 100, 100.30, 100.30)
+        self.assertEqual(self.s.summary()["sentinel_diagnostics"]["step_ms"], 660)
+        self.assertGreaterEqual(self.s._hop, 2 * 4800)
+        self.assertLessEqual(self.s._hop, model.WINDOW)
+        self.s.feed("1", list(range(model.WINDOW)))
+        first = self.s.pending.pop("1")[2]
+        self.s.feed("1", list(range(model.WINDOW, model.WINDOW + self.s._hop)))
+        second = self.s.pending.pop("1")[2]
+        self.assertEqual(first[self.s._hop:], second[:-self.s._hop])
+        self.assertEqual(self.s.dropped, 0)
+        for _ in range(32):
+            self.s._record_timing(103, 103, 103, 103.01, 103.01)
+        self.assertEqual(self.s._hop, model.HOP)
+
+    async def test_no_gaps_even_when_worker_cannot_keep_up(self):
+        await self.start()
+        for session in self.s.sessions.values():
+            session["fed"] = 0
+        for _ in range(8):
+            self.s._record_timing(0, 0, 0, .4, .4)
+        self.assertEqual(self.s._hop, model.WINDOW)
+        self.s.feed("1", [0] * (model.WINDOW * 2))
+        self.assertEqual(self.s.dropped, 1)
+        await self.s.stop()
+        await self.start()
+        self.assertEqual(self.s._hop, model.HOP)
+
+    async def test_capture_gap_never_stitches_discontinuous_samples(self):
+        await self.start()
+        self.s.feed("1", [1] * (model.WINDOW - 1))
+        self.s.capture_gap("1")
+        self.s.feed("1", [2])
+        self.assertFalse(self.s.pending)
+        self.s.feed("1", [2] * (model.WINDOW - 1))
+        self.assertEqual(self.s.pending["1"][2], [2] * model.WINDOW)
+
+    async def test_shared_refresh_preserves_both_binary_edges(self):
+        await self.start()
+        seen = []
+        entity = t.binary.HikvisionCameraAudioClippingBinary(self.c, "TEST", "1")
+        entity.async_on_remove = Mock()
+        entity.async_write_ha_state = lambda: seen.append(entity.is_on)
+        with patch.object(t.binary.BaseCameraBinary, "async_added_to_hass", AsyncMock(), create=True):
+            await entity.async_added_to_hass()
+        remove, = entity.async_on_remove.call_args.args
+        self.c.async_update_listeners.reset_mock()
+        for cam in self.s.sessions:
+            await self.c.async_ingest_audio_samples(cam, [0] * 16)
+        for sample in (32767, 0):
+            await self.c.async_ingest_audio_samples("1", [sample] * 16)
+        self.assertEqual(seen, [True, False])
+        self.c.async_update_listeners.assert_called_once()
+        remove()
+        await self.c.async_ingest_audio_samples("1", [32767] * 16)
+        self.assertEqual(seen, [True, False])
+
+    async def test_native_pcm_matches_signed_service_samples(self):
+        audio = self.c.audio
+        audio.set_enabled("1", True)
+        audio.set_enabled("2", True)
+        native = audio._decode_pcm16le(b"\x00\x80\xff\xff\x01\x00\xff\x7f\x01")
+        self.assertEqual(list(native), [-32768, -1, 1, 32767])
+        a = audio.ingest_samples("1", native)
+        b = audio.ingest_samples("2", list(native))
+        for key in ("level", "peak", "baseline", "voice_detected", "clipping", "sample_count"):
+            self.assertEqual(a[key], b[key])
+
+    async def test_ffmpeg_recovery_requires_audio_and_retains_safe_diagnostics(self):
+        await self.start()
+        audio = self.c.audio
+        state = audio.get_state("1")
+        self.c._push_debug_event = Mock()
+        stderr = asyncio.StreamReader(limit=64)
+        stderr.feed_data(b"secret" * 20 + b"\nrtsp://secret@camera invalid data\nRTP: missed 5 packets\n")
+        stderr.feed_eof()
+        await audio._consume_ffmpeg_stderr("1", NS(stderr=stderr))
+        self.assertEqual(state["native_stream_error"], "Missing or damaged stream packets")
+        self.assertNotIn("secret", str(self.c._push_debug_event.call_args_list))
+        await self.send(["1"], 78400)
+        self.assertTrue(state["native_stream_error"])
+        await self.send(["1"], 1600)
+        await until(lambda: state["native_stream_error"] is None)
+        attrs = t.sensor.HikvisionCameraAudioStreamStatusSensor(self.c, "TEST", "1").extra_state_attributes
+        self.assertEqual(attrs["native_stream_warning_count"], 3)
+        self.assertTrue(attrs["native_stream_last_warning_at"])
+        self.assertEqual(attrs["native_stream_last_warning"], "Missing or damaged stream packets")
+        self.assertNotIn("secret", str(attrs))
+        await self.s.stop()
+        await self.start()
+        self.assertEqual(state["native_stream_warning_count"], 0)
+
+    async def test_ffmpeg_warning_cannot_replace_terminal_failure(self):
+        await self.start()
+        state = self.c.audio.get_state("1")
+        state.update(native_stream_status="error", native_stream_error="Audio stream ended")
+        stderr = asyncio.StreamReader()
+        stderr.feed_data(b"401 Unauthorized rtsp://secret@camera\n")
+        stderr.feed_eof()
+        await self.c.audio._consume_ffmpeg_stderr("1", NS(stderr=stderr))
+        self.assertEqual(state["native_stream_error"], "Audio stream ended")
+
     async def test_no_audio_offline_and_uncertain_are_not_coverage(self):
         a,b,c,d = self.c.data["cameras"][:4]
         for profile in a["stream_profile_map"].values():

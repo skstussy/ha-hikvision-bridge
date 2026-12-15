@@ -206,7 +206,8 @@ class Yamnet:
             else:
                 # Single-threaded contractions avoid competing with HA's other workers.
                 x = np.einsum("ijk,kl->ijl", x, kernel)
-            np.maximum(x + bias, 0, out=x)
+            x += bias
+            np.maximum(x, 0, out=x)
         logits = np.einsum("i,ij->j", x.mean(axis=(0, 1)), self.logits) + self.bias
         return 1 / (1 + np.exp(-np.clip(logits, -80, 80)))
 

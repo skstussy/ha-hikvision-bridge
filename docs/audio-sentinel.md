@@ -74,7 +74,11 @@ Use the **Audio Stream Status** sensor for `frames_ingested`, `sample_count` and
 
 Each channel on the recorder shows the same `sentinel_diagnostics`. Compare two readings taken a minute apart. `windows` counts incoming analysis windows, `analysed` counts completed evaluations and `sentinel_dropped` counts windows replaced before processing. All three reset when Sentinel starts. Changing cameras while running retains the counters.
 
-Timings average up to 32 recent evaluations. `queue_ms` measures time in Sentinel's queue, `executor_wait_ms` measures the wait for a Home Assistant worker, `model_ms` measures classification and `resume_ms` measures the delay before the Home Assistant event loop resumes. A channel supplies a window every 480 ms. With eight channels the worker has about 60 ms per evaluation, including scheduling. If skipped windows increase rapidly, try fewer channels and compare the change in counters over the same interval.
+Timings average up to 32 recent evaluations. `queue_ms` measures time in Sentinel's queue, `executor_wait_ms` measures the wait for a Home Assistant worker, `model_ms` measures classification and `resume_ms` measures the delay before the Home Assistant event loop resumes.
+
+Each microphone starts a 975 ms analysis window every 480 ms. After eight evaluations, Sentinel adjusts the interval (`step_ms`) to the processing time and the number of microphones supplying audio. Under load it reduces overlap, up to 975 ms between windows, and restores overlap as load falls. Less overlap can make brief sounds at window boundaries harder to recognise. If skipped windows keep increasing, try fewer microphones and compare another minute.
+
+Check individual microphones separately. A rising `native_stream_dropped_chunks` means the capture queue overflowed before analysis. Sentinel discards partial windows across those gaps. For FFmpeg problems, compare `native_stream_warning_count`, `native_stream_last_warning` and `native_stream_last_warning_at`. These report a category and time without exposing stream URLs. Five seconds of decoded audio without another warning clears a transient warning from the current error field. The last warning remains available for troubleshooting.
 
 ## Trigger an automation
 

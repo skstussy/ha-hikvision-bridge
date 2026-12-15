@@ -170,6 +170,13 @@ class BaseCameraAudioBinary(BaseCameraBinary):
         self._attr_name = name
         self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_{key}"
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._audio_key in ("abnormal", "voice_detected", "clipping", "silence"):
+            self.async_on_remove(self.coordinator.audio.subscribe_indicator(
+                self._cam_id, self._audio_key, self.async_write_ha_state
+            ))
+
     @property
     def is_on(self) -> bool:
         return bool(self._audio_state().get(self._audio_key, False))
