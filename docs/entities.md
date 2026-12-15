@@ -15,6 +15,29 @@ Use **Developer Tools → States** to inspect an entity. Names vary by installat
 
 An idle camera can be healthy. A restored unavailable entity can still appear in the registry after a failed setup. Confirm a current channel attribute and then open live video.
 
+## Set up motion notifications
+
+The bridge opens a connection from Home Assistant to the recorder’s [ISAPI event stream](https://enpinfo.hikvision.com/unzip/20210507165058_24612_doc/pdf.pdf#page=15). You do not need to point the recorder’s Alarm Host at port 8123, configure a webhook or change Home Assistant’s HTTPS settings for this connection.
+
+1. On the recorder, choose one channel under **Event → Motion Detection**. Some firmware puts this under **Basic Event**. Check that detection is enabled, the area covers the test location and the arming schedule includes the test time.
+2. Under **Linkage Method**, enable **Notify Surveillance Center** (also called **Notify the surveillance center**). Leave **Trigger Recording** and any other actions selected. Save and reopen the channel to verify both settings. Recording alone can leave the bridge receiving only heartbeats.
+3. In the bridge card, select that camera and open **Alarms → Recent messages**. Check that the event stream is connected. Walk through the detection area, leave it empty, and check the same channel for both rows below.
+4. Repeat for each channel you want to monitor. Avoid copying a whole channel configuration over other cameras’ detection areas, schedules or recording rules.
+
+| Report in Recent messages | Expected result |
+| --- | --- |
+| `VMD · CH 1 active` with **Applied** | The camera’s **Motion Alarm** turns on. |
+| `VMD · CH 1 inactive` with **Applied** | The same sensor turns off. |
+| `videoloss · CH 0 inactive` | A recorder heartbeat. It cannot clear camera motion. Some versions show **Channel not found** for this message. |
+
+### If motion stays active
+
+Check **Events applied** and the channel in **Recent messages**. Another active report may mean new movement. A person passing by can keep the area busy, but an unchanged event count gives no evidence of another report. The bridge waits for an inactive motion report on the same channel. It does not infer a clear from elapsed time or a heartbeat.
+
+Compare **Motion Start** and **Motion Stop** in the recorder’s log with the card’s receipt times. Check the clocks and time zones first. If the recorder logs a stop but the bridge receives no inactive report, the sensor can stay on. An automation triggered only by a transition from off to on cannot fire again until it resets. If an inactive report appears but was skipped, check its channel and the reason shown in the card. Capture the relevant rows before reconnecting, which clears the message history.
+
+For an **HDD Full** alert, check the recorder’s separate **Exception → HDD Full** linkage. A zero free-space reading alone does not establish that the recorder sent an exception. Leave recording and overwrite settings unchanged during testing.
+
 ## Why alarms can show incomplete coverage
 
 The **Alarm Stream Connected** binary sensor reports whether the recorder event connection is open. A connection can be healthy before any alarm messages arrive. Each camera alarm, disk alarm and physical input needs its own report on the current connection. The card shows **Awaiting alarm reports** until a state is known, then the number reported. Older cards call this **Incomplete coverage**. An active report can still appear alongside unknown states.
