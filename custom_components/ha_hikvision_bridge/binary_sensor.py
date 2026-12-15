@@ -429,6 +429,7 @@ class HikvisionNVROnlineBinary(BaseNVRBinary):
 
 class HikvisionNVRAlarmStreamBinary(BaseNVRBinary):
     _bridge_role = "alarm_stream"
+    _unrecorded_attributes = frozenset({"alarm_recent_messages"})
 
     def __init__(self, coordinator, entry, dvr_serial: str) -> None:
         super().__init__(coordinator, entry, dvr_serial)
@@ -447,6 +448,7 @@ class HikvisionNVRAlarmStreamBinary(BaseNVRBinary):
             **super().extra_state_attributes,
             "stream_connected_at": states.get("stream_connected_at"),
             "alarm_messages_received": states.get("alarm_messages_received", 0),
+            "alarm_recent_messages": states.get("alarm_recent_messages", []),
             "alarm_events_applied": states.get("alarm_events_applied", 0),
             "last_event_type": states.get("last_event_type"),
             "last_event_channel": states.get("last_event_channel"),

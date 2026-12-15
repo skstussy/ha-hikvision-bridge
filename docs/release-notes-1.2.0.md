@@ -6,7 +6,7 @@
 
 - **Audio Sentinel** recognizes 30 sound categories locally. Choose specific recorder channels or automatically include new ones. The saved selection and switch survive restarts. A [notification blueprint](https://github.com/skstussy/ha-hikvision-bridge/blob/main/blueprints/automation/audio_sentinel.yaml) connects detections to Home Assistant automations.
 - **Camera setup** uses the recorder's device registry ID on newer Home Assistant versions, fixing a failure that could leave only the first camera available. Older registries retain the compatible link.
-- **Alarm diagnostics** distinguish a connected stream from individual alarm reports. New counters show received and applied messages. Missing disk measurements and unreported alarms stay unknown.
+- **Alarm diagnostics** distinguish a connected stream from individual alarm reports. The counters and latest 50 message summaries show what the bridge received, applied or skipped. Missing disk measurements and unreported alarms stay unknown.
 - **Playback and PTZ** check recorder and camera identity, handle recording boundaries and time zones, and discard obsolete playback requests. Timed lens adjustments are stopped by the bridge.
 - **Optional snapshot detection** adds object classification actions, sensors and the `ha_hikvision_bridge_video_detected` event. This feature starts disabled and requires an independently provisioned [runtime](https://github.com/skstussy/ha-hikvision-bridge/blob/main/docs/optional-runtimes.md).
 

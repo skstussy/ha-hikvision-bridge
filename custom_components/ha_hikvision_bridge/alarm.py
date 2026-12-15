@@ -66,15 +66,41 @@ async def iter_alerts(content):
 def apply_alert(coordinator, xml):
     if coordinator.recorder_mismatch or coordinator.entry_state not in ("ready", "setting_up", "unloading"):
         return
-    kind = _EVENTS.get((safe_find_text(xml, "eventType") or "").lower())
-    state = (safe_find_text(xml, "eventState") or "").lower()
-    if not kind or state not in ("active", "inactive"):
-        return
+    event = (safe_find_text(xml, "eventType") or "").strip()
+    kind = _EVENTS.get(event.lower())
+    state = (safe_find_text(xml, "eventState") or "").strip().lower()
     channel = safe_find_text(xml, "dynChannelID") or safe_find_text(xml, "channelID")
     if kind == "alarm_input":
         channel = safe_find_text(xml, "inputIOPortID") or channel
+
+    states = coordinator._alarm_states
+    received = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    result = _apply_report(coordinator, kind, state, channel, received)
+    states["alarm_messages_received"] = states.get("alarm_messages_received", 0) + 1
+    # Never retain XML, images, free text, device addresses or credentials.
+    # Replace the list so an earlier HA state remains a point-in-time snapshot.
+    summary = {
+        "received": received,
+        "type": event if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,39}", event) else "Unknown",
+        "state": state if state in ("active", "inactive") else None,
+        "channel": channel if re.fullmatch(r"[0-9]{1,8}", channel or "") else None,
+        "result": result,
+    }
+    states["alarm_recent_messages"] = [summary, *states.get("alarm_recent_messages", [])[:49]]
+    # Other messages are published by the next normal poll.
+    if result == "applied":
+        coordinator.async_update_listeners()
+
+
+def _apply_report(coordinator, kind, state, channel, received):
+    """Return the outcome of the exact decision used to update alarm sensors."""
+    if not kind:
+        return "unsupported_type"
+    if state not in ("active", "inactive"):
+        return "invalid_state"
+    if kind == "alarm_input":
         if not channel or not channel.isdecimal():
-            return
+            return "invalid_input"
         inputs = coordinator.data["alarm_inputs"]
         if not hasattr(coordinator, "_alarm_input_events"):
             coordinator._alarm_input_events = {}
@@ -84,14 +110,14 @@ def apply_alert(coordinator, xml):
     elif kind not in ("disk_full", "disk_error"):
         camera = coordinator.observed_camera(channel)
         if not channel or not camera:
-            return
+            return "unknown_channel"
         if kind != "video_loss" and camera.get("identity_uncertain"):
-            return
+            return "uncertain_identity"
     key = kind if kind.startswith("disk_") else f"{kind}_{channel}"
     if kind == "motion":
         if state == "active":
             if camera.get("online") is False or camera.get("control_offline"):
-                return
+                return "offline"
             if not coordinator._alarm_states.get(key):
                 coordinator.video.signal_motion(channel)
         elif camera.get("online") is False or camera.get("control_offline"):
@@ -102,11 +128,11 @@ def apply_alert(coordinator, xml):
             "last_event_type": kind,
             "last_event_channel": channel,
             "last_event_state": state,
-            "last_event_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "last_event_at": received,
             "alarm_events_applied": coordinator._alarm_states.get("alarm_events_applied", 0) + 1,
         }
     )
-    coordinator.async_update_listeners()
+    return "applied"
 
 
 async def listen(coordinator):
@@ -137,14 +163,12 @@ async def listen(coordinator):
                         stream_connected=True,
                         stream_connected_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         alarm_messages_received=0,
+                        alarm_recent_messages=[],
                         alarm_events_applied=0,
                     )
                     coordinator.async_update_listeners()
                     async for xml in iter_alerts(response.content):
                         delay = 2
-                        # Count parsed notifications, including unsupported types.
-                        # The next normal poll publishes counts for ignored messages.
-                        states["alarm_messages_received"] = states.get("alarm_messages_received", 0) + 1
                         apply_alert(coordinator, xml)
                     break
         except (ClientError, TimeoutError, OSError, ValueError):

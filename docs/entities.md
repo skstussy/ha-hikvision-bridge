@@ -17,15 +17,18 @@ An idle camera can be healthy. A restored unavailable entity can still appear in
 
 ## Why alarms can show incomplete coverage
 
-The **Alarm Stream Connected** binary sensor reports whether the recorder event connection is open. A connection can be healthy before any alarm messages arrive. Each camera alarm, disk alarm and physical input needs its own report on the current connection. The card flags missing reports as **Incomplete coverage**. An active report can still appear alongside unknown states.
+The **Alarm Stream Connected** binary sensor reports whether the recorder event connection is open. A connection can be healthy before any alarm messages arrive. Each camera alarm, disk alarm and physical input needs its own report on the current connection. The card shows **Awaiting alarm reports** until a state is known, then the number reported. Older cards call this **Incomplete coverage**. An active report can still appear alongside unknown states.
 
 | Attribute | Interpretation |
 | --- | --- |
 | `stream_connected_at` | Start of this connection. The message and event counters reset on reconnect. |
 | `alarm_messages_received` | Parsed recorder notifications, including messages the bridge does not apply. |
 | `alarm_events_applied` | Recognized reports assigned to alarm states. |
+| `alarm_recent_messages` | Up to 50 summaries, newest first, for this recorder connection. Excluded from Recorder history. |
 | `alarm_inventory_available`, `alarm_input_ids` | Whether input discovery succeeded and which inputs are known. An inventory of four inputs says nothing about their current states. |
 | `last_event_type`, `last_event_channel`, `last_event_state`, `last_event_at` | Most recent event details available to the bridge. |
+
+Expand **Alarms → Recent messages** for the receipt time, event type, channel or input, state and outcome. The list covers the entire recorder. The reported state count covers only the selected camera and the recorder. For example, five camera alarms, two disk alarms and four inputs add up to eleven states. Repeated messages and unrecognized types can raise the message count without adding any reports. Ignored messages appear on the next regular update. No raw XML or images are stored. The list starts empty on each new connection.
 
 Compare the recorder log with the counters and last event time after normal activity. On disconnect the bridge marks alarm states unavailable. A quiet or unsupported signal can remain unknown.
 

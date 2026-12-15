@@ -8,7 +8,7 @@ Connect a Hikvision NVR or DVR to Home Assistant. Watch live cameras, search rec
 
 [Installation](docs/installation.md) · [Dashboard card](https://github.com/skstussy/ha-hikvision-bridge-card) · [Actions](docs/services.md) · [Troubleshooting](docs/troubleshooting.md) · [Releases](https://github.com/skstussy/ha-hikvision-bridge/releases)
 
-**Testing the prerelease?** Install [Bridge 1.2.0b5](docs/release-notes-1.2.0b5.md) first, restart Home Assistant, then update to [Card 1.7.0b8](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b8).
+**Testing the prerelease?** Install [Bridge 1.2.0b6](docs/release-notes-1.2.0b6.md) first, restart Home Assistant, then update to [Card 1.7.0b9](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b9).
 
 ## Start with one camera
 

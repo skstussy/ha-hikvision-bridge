@@ -4,7 +4,7 @@ Use this checklist for **Bridge 1.2.0** and **Card 1.7.0**. Record results again
 
 ## Before tagging
 
-- [ ] Compare the candidate commits with `1.2.0b5` and `1.7.0b8`. Update both release drafts for any changes and remove draft wording at publication.
+- [ ] Compare the candidate commits with `1.2.0b6` and `1.7.0b9`. Update both release drafts for any changes and remove draft wording at publication.
 - [ ] Set the bridge manifest and card frontend version for the intended release. Verify HACS metadata, JavaScript filename and both release targets.
 - [ ] Review the bridge and card workflows. The previous prerelease jobs are tied to specific historical pushes. Check release permissions, tags and assets separately.
 - [ ] Run backend CI on Python 3.13 and 3.14, including the regression scripts, lint and compilation. Run Node.js 24 syntax and card tests and the optional browser continuity check.

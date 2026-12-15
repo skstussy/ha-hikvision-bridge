@@ -60,6 +60,52 @@ class AlarmCoverageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.stream.extra_state_attributes["alarm_events_applied"], 22)
         self.assertIsNotNone(self.stream.extra_state_attributes["last_event_at"])
 
+    async def test_history_bounds_and_snapshots(self):
+        for n in range(56):
+            t.alarm.apply_alert(self.c, ET.fromstring(message(f"Notice{n}")))
+            if n == 0:
+                first = self.stream.extra_state_attributes
+        current = self.stream.extra_state_attributes
+        history = current["alarm_recent_messages"]
+        self.assertEqual(current["alarm_messages_received"], 56)
+        self.assertEqual(current["alarm_events_applied"], 0)
+        self.assertEqual(len(history), 50)
+        self.assertEqual([history[0]["type"], history[-1]["type"]], ["Notice55", "Notice6"])
+        self.assertEqual(len(first["alarm_recent_messages"]), 1)
+        self.assertEqual(first["alarm_recent_messages"][0]["result"], "unsupported_type")
+        self.assertIn("alarm_recent_messages", self.stream._unrecorded_attributes)
+
+    async def test_history_only_contains_bounded_fields_and_no_raw_payload(self):
+        xml = ET.fromstring("""
+            <EventNotificationAlert>
+              <eventType>rtsp://secret@example.org</eventType>
+              <channelID>999999999999999</channelID><eventState>secret</eventState>
+              <eventDescription>private text</eventDescription>
+            </EventNotificationAlert>""")
+        t.alarm.apply_alert(self.c, xml)
+        item = self.stream.extra_state_attributes["alarm_recent_messages"][0]
+        self.assertEqual(set(item), {"received", "type", "state", "channel", "result"})
+        self.assertEqual(item["type"], "Unknown")
+        self.assertIsNone(item["state"])
+        self.assertIsNone(item["channel"])
+        self.assertNotIn("secret", str(item))
+        self.assertNotIn("private", str(item))
+
+    async def test_rejected_messages_explain_why_without_changing_alarm_states(self):
+        for raw in [message("VMD", "pending"), message("IO", port="bad"),
+                    message("VMD").replace(b">1</channelID>", b">99</channelID>")]:
+            t.alarm.apply_alert(self.c, ET.fromstring(raw))
+        attrs = self.stream.extra_state_attributes
+        self.assertEqual([m["result"] for m in attrs["alarm_recent_messages"]],
+                         ["unknown_channel", "invalid_input", "invalid_state"])
+        self.assertEqual(attrs["alarm_events_applied"], 0)
+        self.assertIsNone(attrs["last_event_type"])
+
+    async def test_history_respects_recorder_mismatch(self):
+        self.c.recorder_mismatch = True
+        t.alarm.apply_alert(self.c, ET.fromstring(message("VMD")))
+        self.assertEqual(self.stream.extra_state_attributes["alarm_recent_messages"], [])
+
     async def test_connection_counts_ignore_unknown_messages_and_reset_at_disconnect(self):
         c = self.c
         c.verify_ssl = True
@@ -77,6 +123,12 @@ class AlarmCoverageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(t.alarm.asyncio, "sleep", side_effect=asyncio.CancelledError):
             with self.assertRaises(asyncio.CancelledError):
                 await t.alarm.listen(c)
+        history = observed[0]["alarm_recent_messages"]
+        self.assertEqual([m["type"] for m in history], ["IO", "VMD", "unknown"])
+        self.assertEqual([m["result"] for m in history], ["applied", "applied", "unsupported_type"])
+        self.assertEqual(history[0]["channel"], "3")
+        self.assertEqual(history[0]["received"], observed[0]["last_event_at"])
+        self.assertEqual(self.stream.extra_state_attributes["alarm_recent_messages"], [])
         self.assertEqual(observed[0]["alarm_messages_received"], 3)
         self.assertEqual(observed[0]["alarm_events_applied"], 2)
         self.assertEqual(observed[0]["last_event_channel"], "3")
