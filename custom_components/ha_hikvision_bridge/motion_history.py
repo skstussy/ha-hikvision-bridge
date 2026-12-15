@@ -16,6 +16,8 @@ from .const import DOMAIN
 DAYS = 30
 PAGE_SIZE = 12
 QUIET_SECONDS = 30
+# Some recorders send only post 1, even for consecutive packets in one burst.
+FIRST_POST_GAP_SECONDS = 10
 
 
 def motion_store(hass, entry_id):
@@ -113,14 +115,18 @@ class MotionHistory:
             self._changed()
         return day
 
+    def close_event(self, channel):
+        cam = self.channels.get(channel)
+        if cam and cam.get("open"):
+            cam["open"] = False
+            self._changed()
+
     def report(self, channel, received, active, post=None, event_time=None):
         cam = self.channels.get(channel)
         if cam is None:
             return
         if not active:
-            if cam.get("open"):
-                cam["open"] = False
-                self._changed()
+            self.close_event(channel)
             return
         now = dt_util.as_local(datetime.fromisoformat(received))
         stamp = int(now.timestamp())
@@ -130,7 +136,8 @@ class MotionHistory:
         continuing = post and previous and post > previous
         restarted = post == 1 and previous and previous > 1
         gap = stamp - cam["last"] if cam["last"] is not None else None
-        if not cam.get("open") or restarted or gap is None or gap < 0 or (not continuing and gap >= QUIET_SECONDS):
+        threshold = FIRST_POST_GAP_SECONDS if post == previous == 1 else QUIET_SECONDS
+        if not cam.get("open") or restarted or gap is None or gap < 0 or (not continuing and gap >= threshold):
             events = day["events"]
             index = bisect_left(events, stamp)
             if index == len(events) or events[index] != stamp:

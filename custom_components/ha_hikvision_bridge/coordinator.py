@@ -1796,8 +1796,13 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             self._alarm_inputs[:] = alarm_inputs
         return data
 
+    @cached_property
+    def _motion_timers(self) -> dict[str, asyncio.TimerHandle]:
+        return {}
+
     def _mark_offline(self, channel, camera):
         camera["control_offline"] = True
+        alarm.cancel_motion_timeout(self, channel)
         self._alarm_states.pop(f"motion_{channel}", None)
         self.video.clear_motion(channel)
 
@@ -1851,6 +1856,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         )
 
     def _invalidate_observations(self, channel):
+        alarm.cancel_motion_timeout(self, channel)
         self.last_motion_at.pop(channel, None)
         if self.motion_history:
             self.motion_history.forget(channel)
@@ -1960,6 +1966,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             self._resume_alerts = False
 
     async def _stop_alert_listener(self) -> None:
+        alarm.cancel_motion_timeouts(self)
         task, self._alarm_stream_task = self._alarm_stream_task, None
         if task is not None:
             task.cancel()

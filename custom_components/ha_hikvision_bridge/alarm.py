@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from aiohttp import ClientError, ClientTimeout
 
 from .helpers import safe_find_text
+from .motion_history import QUIET_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
 _START = re.compile(rb"<(?:[\w.-]+:)?EventNotificationAlert\b")
@@ -61,6 +62,43 @@ async def iter_alerts(content):
                 yield ET.fromstring(frame)
             except ET.ParseError:
                 continue
+
+
+def cancel_motion_timeout(coordinator, channel):
+    """Retire this channel's timer before clearing or replacing observations."""
+    timers = getattr(coordinator, "_motion_timers", {})
+    timer = timers.pop(channel, None)
+    if timer is not None:
+        timer.cancel()
+    coordinator._alarm_states.pop(f"motion_timeout_{channel}", None)
+
+
+def cancel_motion_timeouts(coordinator):
+    for channel in tuple(getattr(coordinator, "_motion_timers", {})):
+        cancel_motion_timeout(coordinator, channel)
+
+
+def _arm_motion_timeout(coordinator, channel):
+    """Expire a stale ON state without inventing a recorder message."""
+    timers = coordinator._motion_timers
+    key = f"motion_{channel}"
+
+    def expire():
+        if timers.get(channel) is not handle:
+            return
+        del timers[channel]
+        states = coordinator._alarm_states
+        if not states.get(key) or coordinator.recorder_mismatch:
+            return
+        states[key] = False
+        states[f"motion_timeout_{channel}"] = True
+        coordinator.video.clear_motion(channel)
+        if coordinator.motion_history:
+            coordinator.motion_history.close_event(channel)
+        coordinator.async_update_listeners()
+
+    handle = asyncio.get_running_loop().call_later(QUIET_SECONDS, expire)
+    timers[channel] = handle
 
 
 def apply_alert(coordinator, xml):
@@ -131,12 +169,17 @@ def _apply_report(coordinator, kind, state, channel, received, post=None, event_
         if state == "active":
             if camera.get("online") is False or camera.get("control_offline"):
                 return "offline"
+            cancel_motion_timeout(coordinator, channel)
+            _arm_motion_timeout(coordinator, channel)
             if not coordinator._alarm_states.get(key):
                 coordinator.video.signal_motion(channel)
             # Repeated active reports refresh the time without restarting video.
             coordinator.last_motion_at[channel] = received
-        elif camera.get("online") is False or camera.get("control_offline"):
-            coordinator.video.clear_motion(channel)
+        else:
+            cancel_motion_timeout(coordinator, channel)
+            # Preserve pending short motion pulses for the video monitor.
+            if camera.get("online") is False or camera.get("control_offline"):
+                coordinator.video.clear_motion(channel)
         if coordinator.motion_history:
             coordinator.motion_history.report(channel, received, state == "active", post, event_time)
     coordinator._alarm_states.update(
@@ -194,6 +237,7 @@ async def listen(coordinator):
         except (ClientError, TimeoutError, OSError, ValueError):
             _LOGGER.debug("Recorder event connection interrupted")
         finally:
+            cancel_motion_timeouts(coordinator)
             states.clear()
             states["stream_connected"] = False
             coordinator.async_update_listeners()

@@ -151,6 +151,54 @@ class AlarmCoverageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first.is_on)
         self.assertEqual(first.extra_state_attributes["last_motion_at"], stamp)
 
+    async def test_motion_timeout_refresh_is_per_channel_and_not_a_recorder_event(self):
+        c = self.c
+        c._alarm_states["stream_connected"] = True
+        c.data["cameras"].append({**c.data["cameras"][0], "id": "2"})
+        first = t.binary.HikvisionCameraMotionBinary(c, "TEST", 1)
+        second = t.binary.HikvisionCameraMotionBinary(c, "TEST", 2)
+        vmd = ET.fromstring(message("VMD"))
+        other = ET.fromstring(message("VMD").replace(b"1</channelID>", b"2</channelID>"))
+        with patch.object(t.alarm, "QUIET_SECONDS", 0.04), patch.object(c, "async_update_listeners") as notify:
+            t.alarm.apply_alert(c, vmd)
+            original = c._motion_timers["1"]
+            t.alarm.apply_alert(c, other)
+            t.alarm.apply_alert(c, vmd)
+            self.assertTrue(original.cancelled())
+            self.assertTrue(first.is_on and second.is_on)
+            t.alarm.apply_alert(c, ET.fromstring(message("VMD", "inactive")))
+            self.assertFalse(first.is_on)
+            self.assertTrue(second.is_on)
+            self.assertNotIn("1", c._motion_timers)
+            last = second.extra_state_attributes["last_motion_at"]
+            await asyncio.sleep(0.08)
+            self.assertFalse(second.is_on)
+            self.assertFalse(first.extra_state_attributes["cleared_by_timeout"])
+            self.assertTrue(second.extra_state_attributes["cleared_by_timeout"])
+            self.assertEqual(second.extra_state_attributes["last_motion_at"], last)
+            self.assertEqual(c._alarm_states["alarm_events_applied"], 4)
+            self.assertEqual(len(c._alarm_states["alarm_recent_messages"]), 4)
+            self.assertEqual(notify.call_count, 5)
+            t.alarm.apply_alert(c, other)
+            self.assertTrue(second.is_on)
+            self.assertFalse(second.extra_state_attributes["cleared_by_timeout"])
+            t.alarm.cancel_motion_timeouts(c)
+
+    async def test_motion_timeout_cleanup(self):
+        c = self.c
+        for cleanup in (lambda: c._mark_offline("1", c.observed_camera("1")),
+                        lambda: c._invalidate_observations("1"), lambda: t.alarm.cancel_motion_timeouts(c)):
+            c.observed_camera("1")["control_offline"] = False
+            t.alarm.apply_alert(c, ET.fromstring(message("VMD")))
+            handle = c._motion_timers["1"]
+            cleanup()
+            self.assertTrue(handle.cancelled())
+            self.assertFalse(c._motion_timers)
+        t.alarm.apply_alert(c, ET.fromstring(message("VMD")))
+        handle = c._motion_timers["1"]
+        await c._stop_alert_listener()
+        self.assertTrue(handle.cancelled())
+
     async def test_motion_history_outlives_stream_but_not_camera_identity(self):
         c = self.c
         motion = t.binary.HikvisionCameraMotionBinary(c, "TEST", 1)

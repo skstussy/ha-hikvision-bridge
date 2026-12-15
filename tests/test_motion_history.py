@@ -43,6 +43,16 @@ class MotionHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.today(), 4)
         self.assertEqual(self.history.summaries["2"]["motion_days"][0]["count"], 0)
 
+    def test_repeated_first_posts_from_walk_and_timeout(self):
+        for sec in (0, 21, 22, 23):
+            self.report(sec, 1)
+        self.assertEqual(self.today(), 2)
+        events = self.history.page("1", "2026-12-15", 0)["events"]
+        self.assertEqual(events[0]["time"] - events[1]["time"], 21)
+        self.history.close_event("1")
+        self.report(55, 2)
+        self.assertEqual(self.today(), 3)
+
     def test_midnight_retention_and_unobserved_days(self):
         self.report(0)
         self.history.observe(self.cams, True, self.now.replace(hour=23, minute=59) + timedelta(minutes=1))
@@ -124,9 +134,9 @@ class MotionHistoryTests(unittest.IsolatedAsyncioTestCase):
         await t.ws.async_handle_motion_history(hass, connection, msg)
         connection.send_error.assert_called_once()
 
-    def test_live_alert_updates_new_sensor_and_rejects_unverified_events(self):
+    async def test_live_alert_updates_new_sensor_and_rejects_unverified_events(self):
         c = NS(entry=NS(entry_id="A"), observed_camera=lambda ch:self.cams[ch],
-               motion_history=self.history, _alarm_states={"stream_connected":True}, video=Mock(),
+               motion_history=self.history, _motion_timers={}, _alarm_states={"stream_connected":True}, video=Mock(),
                entry_state="ready", recorder_mismatch=False, last_motion_at={}, async_update_listeners=Mock())
         c.data = {"alarm_states":c._alarm_states}
         motion = t.sensor.HikvisionMotionTodaySensor(c, "demo", "1")

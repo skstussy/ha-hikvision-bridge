@@ -320,6 +320,7 @@ class HikvisionCameraMotionBinary(BaseCameraAlarmBinary):
         return {
             **super().extra_state_attributes,
             "last_motion_at": self.coordinator.last_motion_at.get(self._cam_id),
+            "cleared_by_timeout": bool(self._alarm_states().get(f"motion_timeout_{self._cam_id}")),
         }
 
     @property
