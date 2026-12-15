@@ -5,6 +5,7 @@ Install requirements-test.txt. These are not Home Assistant or hardware tests.
 
 import asyncio
 import json
+import os
 import threading
 import time
 import unittest
@@ -345,7 +346,9 @@ class EntityAndMetadataTests(unittest.TestCase):
 
     def test_manifest_and_hacs_metadata(self):
         manifest = json.loads((ROOT / "custom_components/ha_hikvision_bridge/manifest.json").read_text())
-        self.assertEqual(manifest["version"], "1.2.0b4")
+        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?$")
+        if os.environ.get("GITHUB_REF_TYPE") == "tag":
+            self.assertEqual(manifest["version"], os.environ["GITHUB_REF_NAME"].removeprefix("v"))
         for field in ("documentation", "issue_tracker"):
             self.assertTrue(manifest[field].startswith("https://github.com/skstussy/ha-hikvision-bridge"))
         hacs = json.loads((ROOT / "hacs.json").read_text())

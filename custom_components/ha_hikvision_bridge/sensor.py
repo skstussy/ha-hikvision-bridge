@@ -151,13 +151,10 @@ class BaseCameraAudioSensor(CoordinatorEntity):
             "channel": self._cam_id,
             "enabled": state.get("enabled"),
             "classifier_enabled": state.get("classifier_enabled"),
-            "frames_ingested": state.get("frames_ingested"),
-            "sample_count": state.get("sample_count"),
             "native_stream_status": state.get("native_stream_status"),
             "native_stream_profile": state.get("native_stream_profile"),
             "native_stream_source": state.get("native_stream_source"),
             "native_stream_audio_codec": state.get("native_stream_audio_codec"),
-            "native_stream_last_audio": _iso_from_ts(state.get("native_stream_last_audio_ts")),
             "last_classifier_source": state.get("last_classifier_source"),
             "last_classifier_accepted": state.get("last_classifier_accepted"),
             "classifier_threshold": cfg.get("classifier_threshold"),
@@ -539,6 +536,10 @@ class HikvisionCameraAudioStreamStatusSensor(BaseCameraAudioSensor, SensorEntity
         state = self._audio_state()
         attrs.update(
             {
+                # Only the stream diagnostics need to change on every batch.
+                "frames_ingested": state.get("frames_ingested"),
+                "sample_count": state.get("sample_count"),
+                "classifier_current": state.get("classifier_current"),
                 "native_stream_error": sanitize_debug(state.get("native_stream_error")),
                 "native_stream_started_at": _iso_from_ts(state.get("native_stream_started_ts")),
                 "native_stream_last_audio": _iso_from_ts(state.get("native_stream_last_audio_ts")),

@@ -24,6 +24,9 @@ class HikvisionAudioManager:
         self._native_tasks: dict[str, asyncio.Task] = {}
         self._stopping: set[str] = set()
         self._native_processes: dict[str, asyncio.subprocess.Process] = {}
+        # A failed termination can outlive its reader task. Keep the same
+        # ownership identity until that particular process has been reaped.
+        self._process_owners: dict[str, asyncio.Task] = {}
 
         self._defaults = {
             "enabled": False,
@@ -375,7 +378,7 @@ class HikvisionAudioManager:
         self._native_tasks[cam] = task
 
     def native_owner(self, cam: str):
-        return self._native_tasks.get(cam) or self._native_processes.get(cam)
+        return self._native_tasks.get(cam) or self._process_owners.get(cam) or self._native_processes.get(cam)
 
     def reconcile_streams(self, cam: str, allowed: set[str]) -> None:
         """Revoke by actual stream ID, even after a profile has been remapped."""
@@ -424,6 +427,7 @@ class HikvisionAudioManager:
         if cam in self._native_processes:
             await self._terminate(self._native_processes[cam])
             self._native_processes.pop(cam)
+            self._process_owners.pop(cam, None)
 
     def _finish(self, cam):
         self._native_tasks.pop(cam, None)
@@ -502,6 +506,7 @@ class HikvisionAudioManager:
                 stderr=asyncio.subprocess.PIPE,
             )
             self._native_processes[cam] = proc
+            self._process_owners[cam] = asyncio.current_task()
             if not await self._await_entry_ready() or state["native_stream_revoked"]:
                 return
             check_target()
@@ -559,6 +564,7 @@ class HikvisionAudioManager:
                 if proc is not None:
                     await self._terminate(proc)
                     self._native_processes.pop(cam, None)
+                    self._process_owners.pop(cam, None)
             except Exception as err:
                 state.update(native_stream_status="error", native_stream_error=type(err).__name__)
             finally:

@@ -100,7 +100,15 @@ def load_model(directory):
     path = Path(directory) / "yamnet-v1.h5"
     if path.is_file():
         with path.open("rb") as handle:
-            return Yamnet(_check(handle.read(SIZE + 1)))
+            cached = handle.read(SIZE + 1)
+        try:
+            _check(cached)
+        except ValueError:
+            # Leave the old file in place until the replacement passes the
+            # pinned size and digest checks and can be swapped atomically.
+            pass
+        else:
+            return Yamnet(cached)
     with urlopen(URL, timeout=25) as response:
         data = _check(response.read(SIZE + 1))
     path.parent.mkdir(parents=True, exist_ok=True)

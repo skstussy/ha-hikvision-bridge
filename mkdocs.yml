@@ -1,15 +1,37 @@
-
-site_name: ha-hikvision-bridge
+site_name: HA Hikvision Bridge
+repo_url: https://github.com/skstussy/ha-hikvision-bridge
 theme:
   name: material
+  features:
+    - content.code.copy
+    - navigation.top
+markdown_extensions:
+  - tables
+  - pymdownx.superfences
+exclude_docs: |
+  release-readiness-1.2.0.md
 nav:
   - Home: index.md
-  - Installation: installation.md
-  - Configuration: configuration.md
-  - Streaming: streaming.md
-  - PTZ: ptz.md
-  - Playback: playback.md
-  - Services: services.md
-  - Entities: entities.md
-  - Troubleshooting: troubleshooting.md
-  - Architecture: architecture.md
+  - Get started:
+      - Installation and upgrades: installation.md
+      - Connect a recorder: configuration.md
+      - Live video: streaming.md
+  - Camera tools:
+      - PTZ and lens controls: ptz.md
+      - Playback: playback.md
+      - Audio Sentinel: audio-sentinel.md
+      - Optional runtimes: optional-runtimes.md
+  - Reference:
+      - Entities and signals: entities.md
+      - Actions and events: services.md
+      - Troubleshooting: troubleshooting.md
+      - Architecture: architecture.md
+  - Releases:
+      - Bridge 1.2.0b5: release-notes-1.2.0b5.md
+      - Draft for 1.2.0: release-notes-1.2.0.md
+      - Release checklist: release-checklist.md
+      - Prerelease history:
+          - 1.2.0b4: release-notes-1.2.0b4.md
+          - 1.2.0b3: release-notes-1.2.0b3.md
+          - 1.2.0b2: release-notes-1.2.0b2.md
+          - 1.2.0b1: release-notes-1.2.0b1.md

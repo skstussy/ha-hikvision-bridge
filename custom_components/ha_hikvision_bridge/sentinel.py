@@ -15,6 +15,7 @@ from .helpers import async_finish_cleanup
 _LOGGER = logging.getLogger(__name__)
 OPTION = "audio_sentinel_enabled"
 CHANNELS_OPTION = "audio_sentinel_channels"
+FRESH_SECONDS = 15
 
 
 def _timed_classify(model, window):
@@ -36,6 +37,8 @@ class AudioSentinel:
         self.task = None
         self.status = "off"
         self.sessions = {}
+        self._closing = {}
+        self._cleanup_failed = False
         self.paused = set()
         self.pending = {}
         self.wake = asyncio.Event()
@@ -58,13 +61,13 @@ class AudioSentinel:
         self.channels = None if channels == "all" else frozenset(channels)
         if self.last and not self.includes(self.last["channel"]):
             self.last.clear()
-        if self.enabled:
-            for cam in list(self.sessions):
-                if not self.includes(cam):
-                    await self._release(cam)
-            if self.status in ("running", "retrying"):
-                await self._reconcile()
-        self.c.async_update_listeners()
+        try:
+            if self.enabled:
+                await self._release_many([cam for cam in self.sessions if not self.includes(cam)])
+                if self.status in ("running", "retrying"):
+                    await self._reconcile()
+        finally:
+            self.c.async_update_listeners()
 
     def start(self):
         if not self.enabled:
@@ -89,9 +92,12 @@ class AudioSentinel:
                 await task
         self.pending.clear()
         self.wake.clear()
-        self.status = "off"
-        await async_finish_cleanup(*(self._release(cam) for cam in list(self.sessions)))
-        self.c.async_update_listeners()
+        self.status = "stopping"
+        try:
+            await self._release_many(list(self.sessions))
+        finally:
+            self.status = "cleanup_failed" if self._closing else "off"
+            self.c.async_update_listeners()
 
     def pause(self, cam):
         # A deliberate per-channel stop must win over the reconnect timer.
@@ -100,6 +106,7 @@ class AudioSentinel:
             self.pending.pop(cam, None)
             session = self.sessions.get(cam)
             if session:
+                self._cancel_expiry(session)
                 state = session["state"]
                 state["sentinel"] = False
                 state["classifier_current"] = False
@@ -109,14 +116,34 @@ class AudioSentinel:
                     if session["owned"]:
                         self.c.audio.set_enabled(cam, session["enabled"])
 
-    async def _release(self, cam):
+    async def _release_many(self, channels):
+        # Invalidate the entire selection before the first stop can yield.
+        for cam in channels:
+            self._detach(cam)
+        try:
+            await async_finish_cleanup(*(self._drain(cam, owner) for cam, owner in self._closing.items()))
+        finally:
+            # Stream shutdown publishes intermediate states during a normal
+            # stop. Report failure only after the cleanup attempt finishes.
+            self._cleanup_failed = bool(self._closing)
+
+    async def _drain(self, cam, owner):
+        audio = self.c.audio
+        if audio.native_owner(cam) is owner:
+            await audio.async_stop_native_stream(cam, only_current=True)
+        if self._closing.get(cam) is owner:
+            del self._closing[cam]
+
+    def _detach(self, cam):
         session = self.sessions.pop(cam, None)
         self.pending.pop(cam, None)
         if not session:
             return
+        self._cancel_expiry(session)
         audio = self.c.audio
         state = audio.get_state(cam)
-        if state is not session["state"] or audio.native_owner(cam) not in (None, session["owner"]):
+        owner = audio.native_owner(cam)
+        if state is not session["state"] or (owner is not None and owner is not session["owner"]):
             return
         state["sentinel"] = False
         state["classifier_current"] = False
@@ -125,11 +152,13 @@ class AudioSentinel:
         if session["owned"]:
             if cam not in self.paused:
                 audio.set_enabled(cam, session["enabled"])
-            await audio.async_stop_native_stream(cam, only_current=True)
+            if owner is not None:
+                self._closing[cam] = owner
 
     async def _attach(self, cam):
         audio = self.c.audio
-        if not self.enabled or not self.includes(cam) or cam in self.paused or self.c.entry_state != "ready":
+        if (not self.enabled or not self.includes(cam) or cam in self.paused
+                or cam in self._closing or self.c.entry_state != "ready"):
             return
         camera = self.c.media_camera(cam)
         if (not camera or camera.get("online") is False or not camera.get("identity_revision")
@@ -177,15 +206,23 @@ class AudioSentinel:
             return
         audio = self.c.audio
         now = time.time()
+        retiring = []
         for cam, session in list(self.sessions.items()):
             state = session["state"]
+            if not self._fresh(session, now):
+                self._expire(cam, session)
             last = max(state["native_stream_last_audio_ts"], state["native_stream_started_ts"])
-            if (cam in self.paused or audio.native_owner(cam) is not session["owner"]
+            if (not self.includes(cam) or cam in self.paused or audio.native_owner(cam) is not session["owner"]
                     or self.c.media_camera(cam).get("identity_revision") != session["revision"]
                     or self.c.media_camera(cam).get("online") is False
                     or not state["enabled"] or not state["classifier_enabled"]
                     or (session["owned"] and now - last > 25)):
-                await self._release(cam)
+                retiring.append(cam)
+        try:
+            await self._release_many(retiring)
+        except Exception as err:
+            # Keep healthy channels processing while the failed stops retry.
+            _LOGGER.warning("Audio Sentinel cleanup pending (%s)", type(err).__name__)
         for camera in self.c.data.get("cameras", []):
             cam = str(camera["id"])
             if cam in self.sessions or not self.includes(cam):
@@ -199,6 +236,12 @@ class AudioSentinel:
         self.c.async_update_listeners()
 
     async def _run(self):
+        if self._closing:
+            async with self.lock:
+                try:
+                    await self._release_many([])
+                except Exception as err:
+                    _LOGGER.warning("Audio Sentinel cleanup pending at restart (%s)", type(err).__name__)
         while True:
             try:
                 path = self.c.hass.config.path(".storage", DOMAIN)
@@ -275,6 +318,32 @@ class AudioSentinel:
             del buf[:HOP]
             self.wake.set()
 
+    @staticmethod
+    def _fresh(session, now):
+        return 0 <= now - session["analysed"] < FRESH_SECONDS
+
+    @staticmethod
+    def _cancel_expiry(session):
+        timer = session.pop("expiry", None)
+        if timer is not None:
+            timer.cancel()
+
+    def _expire(self, cam, session):
+        """Clear a live indication even if the inference worker is stalled."""
+        self._cancel_expiry(session)
+        state = session["state"]
+        if (self.sessions.get(cam) is not session or self.c.audio.get_state(cam) is not state
+                or not state.get("sentinel") or not state["classifier_current"]):
+            return
+        now = time.time()
+        if self._fresh(session, now):
+            session["expiry"] = asyncio.get_running_loop().call_later(
+                FRESH_SECONDS - (now - session["analysed"]), self._expire, cam, session
+            )
+            return
+        state["classifier_current"] = False
+        self.c.async_update_listeners()
+
     def _publish(self, cam, session, scores):
         self.status = "running"
         now = time.time()
@@ -289,6 +358,10 @@ class AudioSentinel:
             cam, label=label if accepted else "ambient", confidence=score if accepted else 0.0,
             accepted=bool(accepted), source="yamnet", backend="yamnet",
         )
+        if accepted and "expiry" not in session:
+            session["expiry"] = asyncio.get_running_loop().call_later(FRESH_SECONDS, self._expire, cam, session)
+        elif not accepted:
+            self._cancel_expiry(session)
         changed = before != (state["classifier_current"], state["classifier_label"])
         for key, value in sorted(accepted, key=lambda item: item[1]):
             if time.monotonic() < session["cooldown"].get(key, 0):
@@ -314,9 +387,11 @@ class AudioSentinel:
         available = [str(cam["id"]) for cam in self.c.data.get("cameras", [])]
         channels = available if self.channels is None else sorted(self.channels)
         listening = [cam for cam, s in self.sessions.items()
-                     if self._current(cam, s) and 0 <= now - s["analysed"] < 15]
+                     if self._current(cam, s) and self._fresh(s, now)]
         return {
-            "sentinel_enabled": self.enabled, "sentinel_status": self.status,
+            "sentinel_enabled": self.enabled,
+            "sentinel_status": "cleanup_failed" if self._cleanup_failed else self.status,
+            "sentinel_cleanup_pending": sorted(self._closing),
             "sentinel_channels": "all" if self.channels is None else channels,
             "sentinel_available": available,
             "sentinel_total": len(channels), "sentinel_listening": listening,
