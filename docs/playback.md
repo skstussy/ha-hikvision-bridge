@@ -10,6 +10,12 @@ Playback uses the same Home Assistant camera entity as live video. Other viewers
 4. Use the jump buttons to move through the recording. A 5-second jump at 2× moves 10 seconds. The multiplier changes the jump distance only. A timeline is available when the recorder supplies valid clip boundaries.
 5. **Pause** saves the position reported by your local player. Resume and jumps use the elapsed media time. If the player has no usable clock yet, the last confirmed start is the fallback. Grid tiles show **Playback** while a camera is playing a recording. Choose **Return to live** to stop playback on the camera and reconnect to live video.
 
+## Check the recording clock
+
+Compare the timestamp embedded in the footage with the requested time. In integration options, **Recording search and playback clock** controls how the bridge communicates with the recorder. **Automatic** uses local wall time on the DS-7608NXI-K2/8P(D) and UTC on other models. Use **UTC** to override the model default or **Recorder local time** for a recorder that expects local time in its search and playback timestamps. Local mode assumes Home Assistant and the NVR share a time zone.
+
+Keep the device clocks synchronized. The bridge converts search boundaries, recording windows and seek times together. No manual offset is needed on the dashboard.
+
 ## Start from an automation
 
 Use a known recording time and replace the entity ID. The card converts a local selection to UTC. For automations, include `Z` or an explicit offset to avoid ambiguity.

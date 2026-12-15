@@ -20,7 +20,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import alarm
-from .motion_history import MotionHistory, motion_store
+from .motion_history import MotionHistory, SentinelHistory, motion_store, sentinel_store
 from .audio import HikvisionAudioManager
 from .audio_classifier import HikvisionAudioClassifier
 from .sentinel import AudioSentinel
@@ -28,6 +28,7 @@ from .const import (
     CONF_DEBUG_CATEGORIES,
     CONF_DEBUG_ENABLED,
     CONF_HOST,
+    CONF_PLAYBACK_CLOCK,
     CONF_PASSWORD,
     CONF_PORT,
     CONF_USE_HTTPS,
@@ -184,6 +185,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
     expected_serial: str | None = None
     recorder_mismatch = False
     motion_history: MotionHistory | None = None
+    sentinel_history: SentinelHistory | None = None
     _resume_alerts = False
     _alarm_stream_task: asyncio.Task | None = None
 
@@ -207,6 +209,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         # Per-camera history survives event-stream reconnects, unlike live alarm states.
         self.last_motion_at: dict[str, str] = {}
         self.motion_history = MotionHistory(motion_store(hass, entry.entry_id))
+        self.sentinel_history = SentinelHistory(sentinel_store(hass, entry.entry_id))
         self._alarm_inputs = []
         self._ptz_capability_cache: dict[str, tuple] = {}
         self._control_locks: dict[str, asyncio.Lock] = {}
@@ -1422,6 +1425,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         if self.motion_history:
             await self.motion_history.async_load()
+        if self.sentinel_history:
+            await self.sentinel_history.async_load()
         return await self._async_fetch_state()
 
     async def _async_fetch_state(self):
@@ -1772,6 +1777,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             await self.async_stop_detached_streams(during_refresh=True)
         await self._reconcile_channels(cameras_by_id)
         self.recorder_mismatch = False
+        if self.sentinel_history:
+            self.sentinel_history.observe(cameras_by_id, self.sentinel.listening(), dt_util.now())
         if self.motion_history:
             self.motion_history.observe(cameras_by_id, self._alarm_states.get("stream_connected", False), dt_util.now())
             for channel, summary in self.motion_history.summaries.items():
@@ -1860,6 +1867,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         self.last_motion_at.pop(channel, None)
         if self.motion_history:
             self.motion_history.forget(channel)
+        if self.sentinel_history:
+            self.sentinel_history.forget(channel)
         self._playback_debug_by_camera.pop(channel, None)
         self._ptz_capability_cache.pop(channel, None)
         entity = self._find_camera_entity(channel)
@@ -1993,6 +2002,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
 
         if self.motion_history:
             await self.motion_history.async_flush()
+        if self.sentinel_history:
+            await self.sentinel_history.async_flush()
 
     async def async_set_stream_profile(self, cam_id: str, profile: str) -> None:
         cam_key = str(cam_id)
@@ -2032,8 +2043,24 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         end_dt = _parse_hikvision_dt(end) if end else None
         if requested_dt is None or (end and (end_dt is None or end_dt <= requested_dt)):
             raise UpdateFailed("Invalid recording timestamp or playback interval")
-        search_start = (requested_dt - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        search_end = (end_dt or requested_dt + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # This NVR interprets both ISAPI and RTSP Z fields as wall time. Keep
+        # HA and the card on real instants and translate only at the wire boundary.
+        mode = getattr(getattr(self, "entry", None), "options", {}).get(CONF_PLAYBACK_CLOCK, "auto")
+        model = str((self.data.get("nvr") or {}).get("model") or "").strip().upper().replace(" ", "")
+        local_wire = mode == "local" or (mode == "auto" and model == "DS-7608NXI-K2/8P(D)")
+        zone = dt_util.as_local(requested_dt).tzinfo if local_wire else dt_util.UTC
+
+        def wire_time(instant):
+            return instant.astimezone(zone).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def clip_time(value):
+            parsed = _parse_hikvision_dt(value)
+            if parsed is not None and local_wire and value.strip().endswith("Z"):
+                return dt_util.as_utc(parsed.replace(tzinfo=zone, fold=requested_dt.astimezone(zone).fold))
+            return parsed
+
+        search_start = wire_time(requested_dt - timedelta(hours=12))
+        search_end = wire_time(end_dt or requested_dt + timedelta(hours=12))
         offset = 0
         search_id = str(uuid4())
         for _ in range(100):
@@ -2058,8 +2085,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                 raise UpdateFailed("Camera or stream changed during playback search")
             matches = self._parse_playback_matches(xml)
             for item in matches:
-                begin = _parse_hikvision_dt(item["start_time"])
-                finish = _parse_hikvision_dt(item["end_time"])
+                begin = clip_time(item["start_time"])
+                finish = clip_time(item["end_time"])
                 if begin is None or finish is None or not begin <= requested_dt < finish:
                     continue
                 # The recorder can advertise a different interface. Always
@@ -2086,7 +2113,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                 wire_end = clip_end.replace(microsecond=0)
                 if wire_start < begin or wire_start >= wire_end:
                     continue
-                adjusted = _inject_rtsp_playback_window(uri, requested_time, clip_end.isoformat())
+                adjusted = _inject_rtsp_playback_window(uri, wire_time(requested_dt), wire_time(clip_end))
                 self._store_playback_debug(
                     cam_id,
                     {
@@ -2102,7 +2129,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                     "playback_uri": inject_rtsp_credentials(
                         adjusted, self.username, self.password, self.rtsp_port
                     ),
-                    "playback_clip_start_time": item["start_time"],
+                    "playback_clip_start_time": begin.isoformat() if local_wire else item["start_time"],
                     "playback_clip_end_time": clip_end.isoformat(),
                     "playback_requested_time": requested_time,
                     "match_count": len(matches),

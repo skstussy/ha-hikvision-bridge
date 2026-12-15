@@ -48,6 +48,7 @@ def _entities(coordinator, entry, dvr_serial):
             [
                 HikvisionCameraInfoSensor(coordinator, dvr_serial, cam_id),
                 HikvisionMotionTodaySensor(coordinator, dvr_serial, cam_id),
+                HikvisionSentinelTodaySensor(coordinator, dvr_serial, cam_id),
                 HikvisionCameraStreamSensor(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioLevelSensor(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioPeakSensor(coordinator, dvr_serial, cam_id),
@@ -135,6 +136,36 @@ class HikvisionMotionTodaySensor(BaseCameraEntity, SensorEntity):
             "monitoring": bool(
                 summary.get("monitoring") and self.coordinator.data["alarm_states"].get("stream_connected")
             ),
+        }
+
+
+class HikvisionSentinelTodaySensor(BaseCameraEntity, SensorEntity):
+    _attr_has_entity_name = True
+    _attr_name = "Sentinel detections today"
+    _attr_icon = "mdi:waveform"
+    _unrecorded_attributes = frozenset({"sentinel_days", "sound_counts"})
+
+    def __init__(self, coordinator, dvr_serial, cam_id):
+        super().__init__(coordinator, dvr_serial, cam_id)
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_sentinel_today"
+
+    def _summary(self):
+        history = getattr(self.coordinator, "sentinel_history", None)
+        return history.summaries.get(self._cam_id, {}) if history else {}
+
+    @property
+    def native_value(self):
+        days = self._summary().get("sentinel_days")
+        return days[0]["count"] if days else None
+
+    @property
+    def extra_state_attributes(self):
+        return {
+            "entry_id": self.coordinator.entry.entry_id,
+            "channel": self._cam_id,
+            "bridge_role": "sentinel_today",
+            **self._summary(),
+            "monitoring": self._cam_id in self.coordinator.sentinel.listening(),
         }
 
 
@@ -560,6 +591,8 @@ class HikvisionCameraAudioClassifierThresholdSensor(BaseCameraAudioSensor, Senso
 
 
 class HikvisionCameraAudioStreamStatusSensor(BaseCameraAudioSensor, SensorEntity):
+    _unrecorded_attributes = frozenset({"sentinel_sound_options", "sentinel_sound_defaults", "sentinel_sounds"})
+
     def __init__(self, coordinator, dvr_serial, cam_id):
         super().__init__(coordinator, dvr_serial, cam_id, "Audio Stream Status", "native_stream_status")
         self._attr_icon = "mdi:waveform"
@@ -575,6 +608,7 @@ class HikvisionCameraAudioStreamStatusSensor(BaseCameraAudioSensor, SensorEntity
                 "sample_count": state.get("sample_count"),
                 "classifier_current": state.get("classifier_current"),
                 "native_stream_error": sanitize_debug(state.get("native_stream_error")),
+                "native_stream_active": self.coordinator.audio.native_owner(self._cam_id) is not None,
                 "native_stream_started_at": _iso_from_ts(state.get("native_stream_started_ts")),
                 "native_stream_last_audio": _iso_from_ts(state.get("native_stream_last_audio_ts")),
                 "native_stream_frames": state.get("native_stream_frames"),

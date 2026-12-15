@@ -428,6 +428,9 @@ class HikvisionAudioManager:
             await self._terminate(self._native_processes[cam])
             self._native_processes.pop(cam)
             self._process_owners.pop(cam, None)
+            if cam in self._state:
+                self._state[cam].update(native_stream_status="stopped", native_stream_error=None)
+                self.coordinator.async_update_listeners()
 
     def _finish(self, cam):
         self._native_tasks.pop(cam, None)
@@ -444,6 +447,7 @@ class HikvisionAudioManager:
             state["classifier_runtime_status"] = "idle"
         if state.get("native_stream_status") != "error":
             state["native_stream_status"] = "stopped"
+            state["native_stream_error"] = None
         self._config[cam]["native_stream_enabled"] = False
         self.coordinator.async_update_listeners()
 

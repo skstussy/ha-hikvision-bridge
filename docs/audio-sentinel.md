@@ -9,6 +9,34 @@ Audio Sentinel identifies sounds on selected recorder channels and sends events 
 3. Check the listening count and select a microphone to view its camera. A channel counts as listening when it has completed analysis within the last 15 seconds, even in silence. A detected label appears briefly over the matching live view.
 4. [Set up an automation](#trigger-an-automation) for notifications. Compare the processing counters before adding more cameras.
 
+## Choose sounds
+
+Open **Sentinel → Choose sounds** as an administrator. Search by name and tick the sounds you want. Search only filters the list. **Clear all** lets you start a new selection, and **Restore defaults** selects the original 30. Select at least one label and press **Save sounds**. Cancel discards edits.
+
+One selection applies to all Sentinel microphones on the recorder. Saving leaves the monitoring switch and camera selection unchanged. Existing installations keep the original selection. The extra categories use the same local YAMNet inference pass.
+
+To change labels without starting or stopping the microphones, use this action. Replace the example list with `sounds: default` to reset. Supply `entry_id` for multiple recorders.
+
+```yaml
+action: ha_hikvision_bridge.audio_sentinel
+data:
+  sounds: [birdsong, dog_bark, speech, helicopter]
+```
+
+## Read sound history
+
+Each microphone shows its daily Sentinel count. Select a camera and choose **30-day history** for the calendar. Select a day to see sounds, confidence and times. Playback requests footage from ten seconds earlier if the recorder has it. Availability of audio in the recording depends on the recorder.
+
+The **Sentinel detections today** sensor counts emitted Sentinel events after confidence and rearm checks. Several labels in one window can produce separate events. A prolonged sound can trigger again after its rearm interval. Individual monitoring, skipped windows and ambient analysis do not count. The sensor exposes `sound_counts`, `last_sound_at`, `monitoring` and `more_than_usual` for automations.
+
+Counts use the Home Assistant time zone. A dash means no observed data. Zero means the microphone was observed without a qualifying event. An asterisk indicates partial coverage. Coverage samples listening at five-minute intervals and cannot guarantee every window was analysed. Comparisons use at least three sufficiently covered matching weekdays. Changing thresholds, microphones or labels can affect comparisons.
+
+History starts when the updated bridge observes each microphone. The private local store retains 30 calendar days of totals and the newest 512 event details per day per camera. It contains no recordings. Earlier detections cannot be reconstructed from the last label.
+
+## Stop individual monitoring
+
+Select the camera and use **Stop monitoring** beside its name. An **Individual session** runs independently of the recorder-wide selection. **Stop Audio Sentinel** stops Sentinel. The speaker button changes only what you hear. A stream warning can coexist with incoming audio. Check the last audio time and frame count.
+
 ## Select channels
 
 | Choice | After a restart or a change of camera |
@@ -72,13 +100,22 @@ actions:
         {{ (trigger.event.data.confidence * 100) | round | int }}% confidence
 ```
 
-Supported labels include the following groups.
+The default template includes these 30 labels.
 
 - `baby_cry`, `birdsong`, `car_alarm`, `cat_meow`, `dog_bark`, `dog_howl`
 - `door_slam`, `doorbell`, `engine`, `fire_alarm`, `fireworks`, `footsteps`
 - `glass_break`, `gunshot`, `horn`, `impact`, `insect`, `knock`
 - `music`, `power_tool`, `rain`, `rooster`, `scream`, `shout`
 - `siren`, `smoke_alarm`, `speech`, `thunder`, `vehicle`, `wind`
+
+These 30 additional labels are off by default.
+
+- People and voices include `laughter`, `crying`, `singing`, `whistling`, `snoring`, `cough`, `sneeze` and `clapping`.
+- Animals and outdoor sounds include `growling`, `purring`, `horse`, `cricket`, `frog` and `waves`.
+- Transport includes `bicycle_bell`, `skidding`, `train`, `helicopter` and `airplane`.
+- Home and workshop sounds include `lawn_mower`, `chainsaw`, `sliding_door`, `dishes`, `water_tap`, `vacuum_cleaner`, `keys_jangling`, `typing`, `alarm_clock`, `buzzer` and `hammer`.
+
+The bridge maps selected [YAMNet classes](https://github.com/tensorflow/models/blob/master/research/audioset/yamnet/yamnet_class_map.csv) to stable automation labels. A label is a prediction and can be wrong.
 
 ## Operation
 

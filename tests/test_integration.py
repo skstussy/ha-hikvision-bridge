@@ -6,7 +6,7 @@ import json
 import re
 import unittest
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -297,6 +297,34 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             result = await probe.async_run_probe(self.c, include_dangerous=True)
         self.assertEqual(result["totals"]["supported_via_capability"], 1)
         self.assertEqual(self.c._request_text.await_count, 2)
+
+    async def test_seek_uses_local_wire_time_on_verified_model_only(self):
+        c = self.c
+        c.data["nvr"] = {"model":"DS-7608NXI-K2/8P(D)"}
+        c._request_xml = AsyncMock(return_value=ET.fromstring(CLIP.format(status="OK", hour="19")))
+        zone = timezone(timedelta(hours=2))
+        with patch.object(m.dt_util, "as_local", lambda instant: instant.astimezone(zone), create=True):
+            res = await c.async_playback_seek("1","2026-04-01T17:10:00Z")
+            self.assertIn("starttime=20260401T191000Z",res["playback_uri"])
+            self.assertIn("endtime=20260401T193000Z",res["playback_uri"])
+            self.assertEqual(res["playback_clip_start_time"],"2026-04-01T17:00:00+00:00")
+            self.assertEqual(res["playback_clip_end_time"],"2026-04-01T17:30:00+00:00")
+            self.assertEqual(res["playback_requested_time"],"2026-04-01T17:10:00Z")
+            self.assertIn("2026-04-01T07:10:00Z",c._request_xml.call_args.kwargs["body"])
+            c.entry.options["playback_clock"]="utc"
+            res = await c.async_playback_seek("1","2026-04-01T19:10:00Z")
+            self.assertIn("starttime=20260401T191000Z",res["playback_uri"])
+
+    async def test_local_playback_day_boundary_and_end_limit(self):
+        c = self.c
+        c.entry.options["playback_clock"]="local"
+        c._request_xml = AsyncMock(return_value=ET.fromstring(CLIP.format(status="OK",hour="00")))
+        zone = timezone(timedelta(hours=2))
+        with patch.object(m.dt_util,"as_local",lambda d:d.astimezone(zone),create=True):
+            res=await c.async_playback_seek("1","2026-03-31T22:02:00Z","2026-03-31T22:09:00Z")
+            self.assertIn("starttime=20260401T000200Z",res["playback_uri"])
+            self.assertIn("endtime=20260401T000900Z",res["playback_uri"])
+            self.assertEqual(res["playback_clip_start_time"],"2026-03-31T22:00:00+00:00")
 
     async def test_seek_gap_bad_input_and_pagination(self):
         c = self.c

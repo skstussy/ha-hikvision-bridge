@@ -54,6 +54,40 @@ SOUNDS = {
     "engine": (337, 345, 346, 347),
     "power_tool": (414, 415, 418, 419),
 }
+DEFAULT_SOUNDS = tuple(SOUNDS)
+# Extra labels use the same inference pass and are opt-in for existing installations.
+SOUNDS.update({
+    "laughter": (13, 14, 17),
+    "crying": (19,),
+    "singing": (24, 29),
+    "whistling": (35,),
+    "snoring": (38,),
+    "cough": (42,),
+    "sneeze": (44,),
+    "clapping": (58, 62),
+    "growling": (74,),
+    "purring": (77,),
+    "horse": (82,),
+    "cricket": (122,),
+    "frog": (127,),
+    "bicycle_bell": (198,),
+    "waves": (288, 289),
+    "skidding": (306,),
+    "train": (323, 324),
+    "helicopter": (333,),
+    "airplane": (334,),
+    "lawn_mower": (340,),
+    "chainsaw": (341,),
+    "sliding_door": (351,),
+    "dishes": (358,),
+    "water_tap": (364,),
+    "vacuum_cleaner": (371,),
+    "keys_jangling": (373,),
+    "typing": (378,),
+    "alarm_clock": (389,),
+    "buzzer": (392,),
+    "hammer": (413,),
+})
 
 # Byte offsets for kernel, batch normalization beta, mean and variance.
 # Generated once from contiguous float32 datasets using h5py Dataset.id.get_offset()

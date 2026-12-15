@@ -46,6 +46,7 @@
         "description": "Enter only trusted executable and model locations. Leave blank for the defaults. Saving changes reloads the integration.",
         "data": {
           "channel_zero": "Expose Channel Zero camera (001) with the recorder’s entire grid",
+          "playback_clock": "Recording search and playback clock",
           "debug_enabled": "Enable debug logging",
           "debug_categories": "Debug categories",
           "ffmpeg_path": "Trusted FFmpeg executable",

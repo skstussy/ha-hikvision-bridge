@@ -8,13 +8,14 @@ from contextlib import suppress
 import logging
 import time
 
-from .audio_model import HOP, WINDOW, load_model
+from .audio_model import DEFAULT_SOUNDS, HOP, SOUNDS, WINDOW, load_model
 from .const import DOMAIN
 from .helpers import async_finish_cleanup
 
 _LOGGER = logging.getLogger(__name__)
 OPTION = "audio_sentinel_enabled"
 CHANNELS_OPTION = "audio_sentinel_channels"
+SOUNDS_OPTION = "audio_sentinel_sounds"
 FRESH_SECONDS = 15
 
 
@@ -28,6 +29,8 @@ def _timed_classify(model, window):
 class AudioSentinel:
     def __init__(self, coordinator):
         self.c = coordinator
+        configured = getattr(coordinator.entry, "options", {}).get(SOUNDS_OPTION)
+        self.sounds = frozenset(DEFAULT_SOUNDS if configured is None else configured) & SOUNDS.keys()
         saved = getattr(coordinator.entry, "options", {}).get(CHANNELS_OPTION, "all")
         # Only an explicit "all" (or a legacy entry) includes newly discovered cameras.
         self.channels = None if saved == "all" else frozenset(
@@ -55,6 +58,18 @@ class AudioSentinel:
 
     def includes(self, cam):
         return self.channels is None or str(cam) in self.channels
+
+    def select_sounds(self, sounds):
+        """Change recorder-wide event filters without restarting microphone taps."""
+        self.sounds = set(sounds)
+        if self.last.get("label") not in self.sounds:
+            self.last.clear()
+        for session in self.sessions.values():
+            state = session["state"]
+            if state["classifier_label"] not in self.sounds:
+                self._cancel_expiry(session)
+                state.update(classifier_current=False, classifier_label="ambient", classifier_confidence=0.0)
+        self.c.async_update_listeners()
 
     async def select_channels(self, channels):
         """Called under lock. Retain existing taps and invalidate removed work first."""
@@ -350,8 +365,9 @@ class AudioSentinel:
         session["analysed"] = now
         conf = self.c.audio.get_config(cam)
         threshold = float(conf["classifier_threshold"])
-        accepted = [(key, score) for key, score in scores.items() if score > 0 and score >= threshold]
-        label, score = max(scores.items(), key=lambda item: item[1])
+        accepted = [(key, score) for key, score in scores.items()
+                    if key in self.sounds and score > 0 and score >= threshold]
+        label, score = max(accepted, key=lambda item: item[1], default=("ambient", 0.0))
         state = session["state"]
         before = state["classifier_current"], state["classifier_label"]
         self.c.audio.update_classifier_result(
@@ -375,6 +391,8 @@ class AudioSentinel:
             }
             self.last = dict(label=key, channel=cam, confidence=payload["confidence"], timestamp=now)
             self.c.hass.bus.async_fire(f"{DOMAIN}_audio_detected", payload)
+            if history := getattr(self.c, "sentinel_history", None):
+                history.record(cam, now, key, payload["confidence"])
             if key == "gunshot":
                 state["last_gunshot_ts"] = now
                 self.c.hass.bus.async_fire(f"{DOMAIN}_gunshot_detected", payload)
@@ -382,18 +400,24 @@ class AudioSentinel:
         if changed:
             self.c.async_update_listeners()
 
-    def summary(self):
+    def listening(self):
         now = time.time()
+        return [cam for cam, s in self.sessions.items()
+                if self._current(cam, s) and self._fresh(s, now)]
+
+    def summary(self):
         available = [str(cam["id"]) for cam in self.c.data.get("cameras", [])]
         channels = available if self.channels is None else sorted(self.channels)
-        listening = [cam for cam, s in self.sessions.items()
-                     if self._current(cam, s) and self._fresh(s, now)]
+        listening = self.listening()
         return {
             "sentinel_enabled": self.enabled,
             "sentinel_status": "cleanup_failed" if self._cleanup_failed else self.status,
             "sentinel_cleanup_pending": sorted(self._closing),
             "sentinel_channels": "all" if self.channels is None else channels,
             "sentinel_available": available,
+            "sentinel_sound_options": list(SOUNDS),
+            "sentinel_sound_defaults": list(DEFAULT_SOUNDS),
+            "sentinel_sounds": sorted(self.sounds),
             "sentinel_total": len(channels), "sentinel_listening": listening,
             "sentinel_missing": [cam for cam in channels if cam not in listening] if self.enabled else [],
             "sentinel_last": dict(self.last), "sentinel_dropped": self.dropped,

@@ -16,6 +16,7 @@ from .const import (
     CONF_DEBUG_ENABLED,
     CONF_HOST,
     CONF_PASSWORD,
+    CONF_PLAYBACK_CLOCK,
     CONF_PORT,
     CONF_PTZ_CONTROL_PATH,
     CONF_USE_HTTPS,
@@ -224,6 +225,9 @@ class HikvisionOptionsFlow(config_entries.OptionsFlowWithReload):
                         for field in ("ffmpeg_path", "model_source", "classifier_model_source")
                     },
                     CONF_CHANNEL_ZERO: bool(user_input.get(CONF_CHANNEL_ZERO, False)),
+                    CONF_PLAYBACK_CLOCK: user_input.get(
+                        CONF_PLAYBACK_CLOCK, self.config_entry.options.get(CONF_PLAYBACK_CLOCK, "auto")
+                    ),
                     CONF_DEBUG_ENABLED: bool(user_input.get(CONF_DEBUG_ENABLED, False)),
                     CONF_DEBUG_CATEGORIES: categories,
                 },
@@ -238,6 +242,9 @@ class HikvisionOptionsFlow(config_entries.OptionsFlowWithReload):
                     vol.Optional(field, default=self.config_entry.options.get(field, "")): str
                     for field in ("ffmpeg_path", "model_source", "classifier_model_source")
                 },
+                vol.Optional(
+                    CONF_PLAYBACK_CLOCK, default=self.config_entry.options.get(CONF_PLAYBACK_CLOCK, "auto")
+                ): vol.In({"auto": "Automatic", "local": "Recorder local time (Home Assistant zone)", "utc": "UTC"}),
                 vol.Optional(
                     CONF_CHANNEL_ZERO,
                     default=self.config_entry.options.get(CONF_CHANNEL_ZERO, False),

@@ -373,14 +373,19 @@ audio_sentinel:
   fields:
     enabled:
       name: Enable monitoring
-      description: Download the verified model on first use and listen to available camera audio.
-      required: true
+      description: Download the verified model on first use and listen to available camera audio. Omit when changing only sounds.
       selector:
         boolean:
     channels:
       name: Camera channels
       description: Supply a list of channel numbers, or all to include future cameras. Omit to keep the saved selection.
       example: [1, 3]
+      selector:
+        object:
+    sounds:
+      name: Detected sounds
+      description: List the sound labels to enable for this recorder, or use default to restore the original 30. Omit to keep the saved selection.
+      example: [birdsong, dog_bark, speech]
       selector:
         object:
     entry_id:

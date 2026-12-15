@@ -48,12 +48,14 @@ from .const import (
     SERVICE_ZOOM,
 )
 from .coordinator import HikvisionCoordinator
-from .motion_history import motion_store
+from .motion_history import motion_store, sentinel_store
 from .helpers import get_dvr_serial, safe_find_text
-from .sentinel import CHANNELS_OPTION, OPTION as SENTINEL_OPTION
+from .audio_model import DEFAULT_SOUNDS, SOUNDS
+from .sentinel import CHANNELS_OPTION, SOUNDS_OPTION, OPTION as SENTINEL_OPTION
 from .websocket import (
     async_handle_get_debug_events,
     async_handle_motion_history,
+    async_handle_sentinel_history,
     async_handle_get_isapi_catalog,
     async_handle_get_isapi_probe_results,
     async_handle_run_isapi_probe,
@@ -83,6 +85,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async_register_command(hass, async_handle_webrtc_url)
     async_register_command(hass, async_handle_get_debug_events)
     async_register_command(hass, async_handle_motion_history)
+    async_register_command(hass, async_handle_sentinel_history)
     async_register_command(hass, async_handle_get_isapi_catalog)
     async_register_command(hass, async_handle_get_isapi_probe_results)
     async_register_command(hass, async_handle_run_isapi_probe)
@@ -194,6 +197,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete retained motion times when the recorder entry is removed."""
     await motion_store(hass, entry.entry_id).async_remove()
+    await sentinel_store(hass, entry.entry_id).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -596,9 +600,22 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         sentinel = coordinator.sentinel
         async with sentinel.lock:
             _check_entry(hass, key, coordinator)
-            enabled = call.data["enabled"]
+            enabled = call.data.get("enabled")
             entry = coordinator.entry
-            options = {**entry.options, SENTINEL_OPTION: enabled}
+            options = dict(entry.options)
+            sounds = call.data.get("sounds")
+            if enabled is None and (sounds is None or "channels" in call.data):
+                raise ServiceValidationError("Specify enabled when changing camera monitoring")
+            if enabled is not None:
+                options[SENTINEL_OPTION] = enabled
+            if sounds is not None:
+                if sounds == "default":
+                    options.pop(SOUNDS_OPTION, None)
+                    sounds = DEFAULT_SOUNDS
+                elif not sounds or not set(sounds) <= SOUNDS.keys():
+                    raise ServiceValidationError("Choose at least one supported Sentinel sound")
+                else:
+                    options[SOUNDS_OPTION] = sorted(set(sounds))
             selection = call.data.get("channels")
             if selection is not None:
                 if selection != "all":
@@ -608,7 +625,9 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
                         raise ServiceValidationError("Choose at least one valid channel on this recorder")
                 options[CHANNELS_OPTION] = selection
             hass.config_entries.async_update_entry(entry, options=options)
-            if not enabled:
+            if sounds is not None:
+                sentinel.select_sounds(sounds)
+            if enabled is False:
                 await sentinel.stop()
             if selection is not None:
                 await sentinel.select_channels(selection)
@@ -816,8 +835,9 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
         SERVICE_AUDIO_SENTINEL,
         audio_sentinel_service,
         schema=vol.Schema({
-            vol.Optional("entry_id"): cv.string, vol.Required("enabled"): cv.boolean,
+            vol.Optional("entry_id"): cv.string, vol.Optional("enabled"): cv.boolean,
             vol.Optional("channels"): vol.Any("all", [vol.Any(str, int)]),
+            vol.Optional("sounds"): vol.Any("default", [str]),
         }),
     )
     hass.services.async_register(
