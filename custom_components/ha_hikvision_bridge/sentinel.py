@@ -189,7 +189,7 @@ class AudioSentinel:
         owned = owner is None
         session = dict(state=state, owned=owned, enabled=state["enabled"],
                        classifier=state["classifier_enabled"], revision=camera["identity_revision"],
-                       samples=[], cooldown={}, analysed=0, fed=None)
+                       samples=[], overlap=0, cooldown={}, analysed=0, fed=None)
         if owned:
             await self.c.async_start_native_audio_stream(
                 cam, ffmpeg_path=self.c.entry.options.get("ffmpeg_path") or "ffmpeg",
@@ -316,21 +316,25 @@ class AudioSentinel:
                 zip(*self._timings, strict=True), strict=True
             )
         }
-        # Two feeds at the default 480 ms step give the single worker 240 ms
-        # per inference. Under sustained load reduce overlap before losing
-        # whole windows. Never advance beyond the end of the previous window.
-        if len(self._timings) >= 8:
+        # The diagnostic average lags a sudden slowdown. React within two
+        # evaluations, then ease back towards normal overlap as load falls.
+        # Queue time already reflects other cameras waiting for this worker.
+        if len(self._timings) >= 2:
             active = sum(s["fed"] is not None and resumed - s["fed"] < 2
                          for s in self.sessions.values())
-            cost_ms = sum(self._averages[k] for k in ("executor_wait_ms", "model_ms", "resume_ms"))
+            recent = (self._timings[-2], self._timings[-1])
+            cost_ms = round(1000 * sum(sum(row[1:]) for row in recent) / len(recent), 1)
+            # Keep 10% headroom. Restore overlap by at most 5% per result
+            # so one unusually fast evaluation cannot flood the queue.
             step = math.ceil(cost_ms * max(1, active) * 1.1 * SAMPLE_RATE / 1000)
-            self._hop = min(WINDOW, max(HOP, step))
+            self._hop = min(WINDOW, max(HOP, step, int(self._hop * 0.95)))
             self._averages["step_ms"] = round(1000 * self._hop / SAMPLE_RATE, 1)
 
     def capture_gap(self, cam):
         """Do not combine PCM from opposite sides of a dropped capture block."""
         if session := self.sessions.get(cam):
             session["samples"].clear()
+            session["overlap"] = 0
 
     def feed(self, cam, samples):
         """Only native PCM enters the model. Keep at most one queued window per camera."""
@@ -339,11 +343,17 @@ class AudioSentinel:
             return
         if session["state"]["generation"] != session["generation"]:
             session["generation"] = session["state"]["generation"]
-            session["samples"].clear()
+            self.capture_gap(cam)
         if not self._current(cam, session):
             return
         session["fed"] = time.perf_counter()
         buf = session["samples"]
+        # Apply a longer step to the very next window, even if part of it
+        # is buffered already. Only trim PCM copied into the previous one.
+        overlap = WINDOW - self._hop
+        if session["overlap"] > overlap:
+            del buf[:session["overlap"] - overlap]
+            session["overlap"] = overlap
         buf.extend(samples)
         while len(buf) >= WINDOW:
             self.windows += 1
@@ -351,6 +361,7 @@ class AudioSentinel:
                 self.dropped += 1
             self.pending[cam] = session, session["generation"], buf[:WINDOW], time.perf_counter()
             del buf[:self._hop]
+            session["overlap"] = overlap
             self.wake.set()
 
     @staticmethod

@@ -12,7 +12,9 @@ Playback uses the same Home Assistant camera entity as live video. Other viewers
 
 ## Check the recording clock
 
-Compare the timestamp embedded in the footage with the requested time. In integration options, **Recording search and playback clock** controls how the bridge communicates with the recorder. **Automatic** uses local wall time on the DS-7608NXI-K2/8P(D) and UTC on other models. Use **UTC** to override the model default or **Recorder local time** for a recorder that expects local time in its search and playback timestamps. Local mode assumes Home Assistant and the NVR share a time zone.
+The upper-right badge shows playback status and the recording start time. Compare the timestamp embedded in the footage with the current position above the timeline. Pausing preserves the player's framing, including any margins around the picture.
+
+In integration options, **Recording search and playback clock** controls how the bridge communicates with the recorder. **Automatic** uses local wall time on the DS-7608NXI-K2/8P(D) and UTC on other models. Use **UTC** to override the model default or **Recorder local time** for a recorder that expects local time in its search and playback timestamps. Local mode assumes Home Assistant and the NVR share a time zone.
 
 Keep the device clocks synchronized. The bridge converts search boundaries, recording windows and seek times together. No manual offset is needed on the dashboard.
 

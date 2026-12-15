@@ -35,7 +35,7 @@ jobs:
     needs: unit
     if: >-
       github.event_name == 'push' && github.repository == 'skstussy/ha-hikvision-bridge' &&
-      github.ref == 'refs/heads/main' && github.event.before == 'c7d3af546aa43b148b06bea094dc9e3d68d2e81e'
+      github.ref == 'refs/heads/main' && github.event.before == '7fd951c4cffb1607ad08f6a73f3198c663290142'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -43,10 +43,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Publish 1.2.0b11 from the tested commit
+      - name: Publish 1.2.0b12 from the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create 1.2.0b11 --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title 'HA Hikvision Bridge 1.2.0b11' \
-            --notes-file docs/release-notes-1.2.0b11.md
+          gh release create 1.2.0b12 --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'HA Hikvision Bridge 1.2.0b12' \
+            --notes-file docs/release-notes-1.2.0b12.md

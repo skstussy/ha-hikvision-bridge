@@ -96,6 +96,51 @@ class SentinelTests(unittest.IsolatedAsyncioTestCase):
             self.s._record_timing(103, 103, 103, 103.01, 103.01)
         self.assertEqual(self.s._hop, model.HOP)
 
+    async def test_two_microphones_keep_up_with_a_sudden_slowdown(self):
+        await self.start()
+        # Deliver 20 ms blocks to two synchronized taps. Drive the single
+        # worker with a virtual clock so CPU speed cannot affect this test.
+        clock = 0
+        work = None
+        counts = {"1": 0, "4": 0}
+        with patch.dict(self.s.feed.__globals__, time=NS(perf_counter=lambda: clock / 1000)):
+            for clock in range(0, 32000, 10):
+                if work and clock >= work[1]:
+                    start, end, queued = work
+                    self.s._record_timing(queued, start / 1000, start / 1000, end / 1000, end / 1000)
+                    work = None
+                if clock % 20 == 0:
+                    for cam in counts:
+                        self.s.feed(cam, [0] * 320)
+                if work is None and self.s.pending:
+                    cam = next(iter(self.s.pending))
+                    _, _, _, queued = self.s.pending.pop(cam)
+                    counts[cam] += 1
+                    cost = 450 if 10000 <= clock < 20000 else 180
+                    work = clock, clock + cost, queued
+        self.assertLessEqual(self.s.dropped, 2)
+        self.assertLessEqual(abs(counts["1"] - counts["4"]), 1)
+        self.assertGreaterEqual(min(counts.values()), 48)
+        self.assertEqual(self.s._hop, model.HOP)
+
+    async def test_step_increase_trims_only_previously_queued_audio(self):
+        await self.start()
+        self.s.feed("1", list(range(model.WINDOW + 100)))
+        first = self.s.pending.pop("1")[2]
+        self.s._hop = model.WINDOW
+        self.s.feed("1", list(range(model.WINDOW + 100, 2 * model.WINDOW)))
+        second = self.s.pending.pop("1")[2]
+        self.assertEqual(first + second, list(range(2 * model.WINDOW)))
+
+        self.s._hop = model.HOP
+        self.s.feed("1", [1] * model.WINDOW)
+        self.s.pending.pop("1")
+        self.s.capture_gap("1")
+        self.s.feed("1", [2] * 100)
+        self.s._hop = model.WINDOW
+        self.s.feed("1", [3] * (model.WINDOW - 100))
+        self.assertEqual(self.s.pending.pop("1")[2], [2] * 100 + [3] * (model.WINDOW - 100))
+
     async def test_no_gaps_even_when_worker_cannot_keep_up(self):
         await self.start()
         for session in self.s.sessions.values():
