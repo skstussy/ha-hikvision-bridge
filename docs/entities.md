@@ -38,6 +38,24 @@ Compare **Motion Start** and **Motion Stop** in the recorder’s log with the ca
 
 For an **HDD Full** alert, check the recorder’s separate **Exception → HDD Full** linkage. A zero free-space reading alone does not establish that the recorder sent an exception. Leave recording and overwrite settings unchanged during testing.
 
+### Last motion for the selected camera
+
+With a bridge and card that support `last_motion_at`, open **Alarms → Selected camera → Last motion**. The card shows the local date and time when the bridge last received an accepted active motion report for that camera. It uses Home Assistant’s receipt time, so an incorrect recorder clock cannot move it forward or backward.
+
+In **Developer Tools → States**, find the camera’s **Motion Alarm** binary sensor and inspect `last_motion_at` (ISO 8601 UTC). Repeated active reports update the time even if the sensor is already on. A clear, a heartbeat or an event on another camera leaves it unchanged. No report means the bridge has no timestamp yet. This value survives reconnects and is restored from the rolling history for cameras with a verified identity. Replacing the camera resets its history.
+
+### Review the last 30 days
+
+Open **Alarms → Motion today** on the full card. Select a camera to see its daily totals. The calendar covers today and the previous 29 dates in Home Assistant’s time zone. **0** means monitoring ran and the bridge counted no detections. **—** means the bridge has no samples. An asterisk marks a partial day. History starts when the updated bridge begins receiving events. It cannot reconstruct earlier detections from existing recordings.
+
+Choose a day with detections, then select a time to open **Playback** ten seconds before that detection. **Older** and **Newer** page through busy days. The list displays times in the browser’s time zone. The bridge uses the recorder’s event timestamp for replay if it includes a time zone and is within 15 minutes of receipt. Otherwise it uses the bridge’s receipt time. Keep the recorder and Home Assistant clocks synchronized. Playback still requires available footage, recording access and an enabled Playback panel. If motion starts a new recording, the preceding ten seconds may be unavailable. Check pre-record settings on the NVR.
+
+**How counting works.** A valid active motion report starts one detection. Increasing `activePostCount` values extend the same detection. A clear followed by motion starts a new detection. If the recorder omits a clear, the bridge counts a restart from a higher post number to 1 or a gap of at least 30 seconds without an increasing post number. The gap only affects counting. It never forces a live sensor to clear. Reports in the same second share one link. Counts describe reported motion episodes, not people.
+
+**More motion than usual** appears when a camera reaches at least 150% of its usual count and at least three detections above it. The comparison uses the median count through this minute on the same weekday over the previous four weeks. It needs at least three matching days with the camera and stream observed in at least 95% of five-minute intervals. Before that, the card shows learning progress. A connected stream cannot establish that the camera’s motion rules are configured. Verify the linkage and a walk test first.
+
+The **Motion today** sensor (`bridge_role: motion_today`) exposes the count as its state. Automations can watch `more_than_usual` and inspect `typical_by_now`, `unusual_threshold`, `sample_days`, `monitoring` and `motion_days`. Individual timestamps are fetched only when a day is opened. The bridge stores counts and timestamps locally without images, video or recorder URLs. It uses a hashed camera identity for reloads. Cameras without a stable serial or address retain history only in memory. Removing the integration deletes its motion archive.
+
 ## Why alarms can show incomplete coverage
 
 The **Alarm Stream Connected** binary sensor reports whether the recorder event connection is open. A connection can be healthy before any alarm messages arrive. Each camera alarm, disk alarm and physical input needs its own report on the current connection. The card shows **Awaiting alarm reports** until a state is known, then the number reported. Older cards call this **Incomplete coverage**. An active report can still appear alongside unknown states.
@@ -45,11 +63,15 @@ The **Alarm Stream Connected** binary sensor reports whether the recorder event 
 | Attribute | Interpretation |
 | --- | --- |
 | `stream_connected_at` | Start of this connection. The message and event counters reset on reconnect. |
-| `alarm_messages_received` | Parsed recorder notifications, including messages the bridge does not apply. |
+| `alarm_messages_received` | Total parsed notifications, including heartbeats, applied reports and ignored events. |
+| `alarm_heartbeats`, `alarm_last_heartbeat` | Count and most recent receipt time for inactive video-loss heartbeats on channel 0. |
+| `alarm_events_ignored` | Other notifications that could not be applied to an alarm state. |
 | `alarm_events_applied` | Recognized reports assigned to alarm states. |
-| `alarm_recent_messages` | Up to 50 summaries, newest first, for this recorder connection. Excluded from Recorder history. |
+| `alarm_recent_messages` | Up to 50 non-heartbeat summaries, newest first, for this recorder connection. Excluded from Recorder history. |
 | `alarm_inventory_available`, `alarm_input_ids` | Whether input discovery succeeded and which inputs are known. An inventory of four inputs says nothing about their current states. |
 | `last_event_type`, `last_event_channel`, `last_event_state`, `last_event_at` | Most recent event details available to the bridge. |
+
+A heartbeat indicates that the recorder is communicating. It cannot establish whether an alarm is active or clear. An inactive video-loss report for a specific camera still clears that camera's video-loss alarm. The heartbeat count and timestamp refresh on regular polls. The channel 0 heartbeat does not establish whether the optional [Channel Zero video feed](streaming.md#channel-zero-grid) is available.
 
 Expand **Alarms → Recent messages** for the receipt time, event type, channel or input, state and outcome. The list covers the entire recorder. The reported state count covers only the selected camera and the recorder. For example, five camera alarms, two disk alarms and four inputs add up to eleven states. Repeated messages and unrecognized types can raise the message count without adding any reports. Ignored messages appear on the next regular update. No raw XML or images are stored. The list starts empty on each new connection.
 

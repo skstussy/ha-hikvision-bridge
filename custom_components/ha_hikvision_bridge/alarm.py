@@ -75,8 +75,19 @@ def apply_alert(coordinator, xml):
 
     states = coordinator._alarm_states
     received = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    result = _apply_report(coordinator, kind, state, channel, received)
     states["alarm_messages_received"] = states.get("alarm_messages_received", 0) + 1
+    # The recorder uses inactive videoLoss on channel zero as a keepalive.
+    # Positive channels must still clear a previous camera video-loss alarm.
+    if kind == "video_loss" and state == "inactive" and channel == "0":
+        states["alarm_heartbeats"] = states.get("alarm_heartbeats", 0) + 1
+        states["alarm_last_heartbeat"] = received
+        # Publish with the regular poll. Keep all 50 history slots for events.
+        return
+    raw_count = (safe_find_text(xml, "activePostCount") or "").strip()
+    post = int(raw_count) if re.fullmatch(r"[1-9][0-9]{0,8}", raw_count) else None
+    result = _apply_report(coordinator, kind, state, channel, received, post, safe_find_text(xml, "dateTime"))
+    if result != "applied":
+        states["alarm_events_ignored"] = states.get("alarm_events_ignored", 0) + 1
     # Never retain XML, images, free text, device addresses or credentials.
     # Replace the list so an earlier HA state remains a point-in-time snapshot.
     summary = {
@@ -86,13 +97,15 @@ def apply_alert(coordinator, xml):
         "channel": channel if re.fullmatch(r"[0-9]{1,8}", channel or "") else None,
         "result": result,
     }
+    if kind == "motion" and post is not None:
+        summary["post"] = post
     states["alarm_recent_messages"] = [summary, *states.get("alarm_recent_messages", [])[:49]]
     # Other messages are published by the next normal poll.
     if result == "applied":
         coordinator.async_update_listeners()
 
 
-def _apply_report(coordinator, kind, state, channel, received):
+def _apply_report(coordinator, kind, state, channel, received, post=None, event_time=None):
     """Return the outcome of the exact decision used to update alarm sensors."""
     if not kind:
         return "unsupported_type"
@@ -120,8 +133,12 @@ def _apply_report(coordinator, kind, state, channel, received):
                 return "offline"
             if not coordinator._alarm_states.get(key):
                 coordinator.video.signal_motion(channel)
+            # Repeated active reports refresh the time without restarting video.
+            coordinator.last_motion_at[channel] = received
         elif camera.get("online") is False or camera.get("control_offline"):
             coordinator.video.clear_motion(channel)
+        if coordinator.motion_history:
+            coordinator.motion_history.report(channel, received, state == "active", post, event_time)
     coordinator._alarm_states.update(
         {
             key: state == "active",
@@ -163,6 +180,9 @@ async def listen(coordinator):
                         stream_connected=True,
                         stream_connected_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         alarm_messages_received=0,
+                        alarm_heartbeats=0,
+                        alarm_last_heartbeat=None,
+                        alarm_events_ignored=0,
                         alarm_recent_messages=[],
                         alarm_events_applied=0,
                     )

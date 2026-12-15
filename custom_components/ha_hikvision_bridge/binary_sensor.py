@@ -316,6 +316,13 @@ class HikvisionCameraMotionBinary(BaseCameraAlarmBinary):
         self._attr_device_class = BinarySensorDeviceClass.MOTION
 
     @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            **super().extra_state_attributes,
+            "last_motion_at": self.coordinator.last_motion_at.get(self._cam_id),
+        }
+
+    @property
     def is_on(self) -> bool:
         return bool(self._alarm_states().get(f"motion_{self._cam_id}", False))
 
@@ -449,6 +456,9 @@ class HikvisionNVRAlarmStreamBinary(BaseNVRBinary):
             "stream_connected_at": states.get("stream_connected_at"),
             "alarm_messages_received": states.get("alarm_messages_received", 0),
             "alarm_recent_messages": states.get("alarm_recent_messages", []),
+            "alarm_heartbeats": states.get("alarm_heartbeats", 0),
+            "alarm_last_heartbeat": states.get("alarm_last_heartbeat"),
+            "alarm_events_ignored": states.get("alarm_events_ignored", 0),
             "alarm_events_applied": states.get("alarm_events_applied", 0),
             "last_event_type": states.get("last_event_type"),
             "last_event_channel": states.get("last_event_channel"),

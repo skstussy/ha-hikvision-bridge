@@ -11,6 +11,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    CONF_CHANNEL_ZERO,
     CONF_DEBUG_CATEGORIES,
     CONF_DEBUG_ENABLED,
     CONF_HOST,
@@ -222,6 +223,7 @@ class HikvisionOptionsFlow(config_entries.OptionsFlowWithReload):
                         field: user_input.get(field, self.config_entry.options.get(field, "")).strip()
                         for field in ("ffmpeg_path", "model_source", "classifier_model_source")
                     },
+                    CONF_CHANNEL_ZERO: bool(user_input.get(CONF_CHANNEL_ZERO, False)),
                     CONF_DEBUG_ENABLED: bool(user_input.get(CONF_DEBUG_ENABLED, False)),
                     CONF_DEBUG_CATEGORIES: categories,
                 },
@@ -236,6 +238,10 @@ class HikvisionOptionsFlow(config_entries.OptionsFlowWithReload):
                     vol.Optional(field, default=self.config_entry.options.get(field, "")): str
                     for field in ("ffmpeg_path", "model_source", "classifier_model_source")
                 },
+                vol.Optional(
+                    CONF_CHANNEL_ZERO,
+                    default=self.config_entry.options.get(CONF_CHANNEL_ZERO, False),
+                ): bool,
                 vol.Optional(
                     CONF_DEBUG_ENABLED,
                     default=self.config_entry.options.get(CONF_DEBUG_ENABLED, False),

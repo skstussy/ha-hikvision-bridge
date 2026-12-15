@@ -48,10 +48,12 @@ from .const import (
     SERVICE_ZOOM,
 )
 from .coordinator import HikvisionCoordinator
+from .motion_history import motion_store
 from .helpers import get_dvr_serial, safe_find_text
 from .sentinel import CHANNELS_OPTION, OPTION as SENTINEL_OPTION
 from .websocket import (
     async_handle_get_debug_events,
+    async_handle_motion_history,
     async_handle_get_isapi_catalog,
     async_handle_get_isapi_probe_results,
     async_handle_run_isapi_probe,
@@ -80,6 +82,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.data.setdefault(DOMAIN, {})
     async_register_command(hass, async_handle_webrtc_url)
     async_register_command(hass, async_handle_get_debug_events)
+    async_register_command(hass, async_handle_motion_history)
     async_register_command(hass, async_handle_get_isapi_catalog)
     async_register_command(hass, async_handle_get_isapi_probe_results)
     async_register_command(hass, async_handle_run_isapi_probe)
@@ -186,6 +189,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if getattr(entry, "options", {}).get(SENTINEL_OPTION) is True:
         coordinator.sentinel.start()
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete retained motion times when the recorder entry is removed."""
+    await motion_store(hass, entry.entry_id).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

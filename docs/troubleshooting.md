@@ -27,7 +27,7 @@ An idle [Playback](playback.md) panel opens blank. Choose a known recording time
 
 ## Incomplete alarm coverage
 
-Open **Alarms** and compare connection status, received messages and applied events. An input inventory and healthy storage can coexist with unreported alarm states. See [how to interpret the counters](entities.md#why-alarms-can-show-incomplete-coverage).
+[Set up per-camera linkage](entities.md#set-up-motion-notifications) and [review daily counts](entities.md#review-the-last-30-days). Open **Alarms** and compare connection status, received messages and applied events. An input inventory and healthy storage can coexist with unreported alarm states. See [how to interpret the counters](entities.md#why-alarms-can-show-incomplete-coverage).
 
 ## Microphones are waiting or skipping audio
 

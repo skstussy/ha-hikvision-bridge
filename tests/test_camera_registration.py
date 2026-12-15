@@ -68,7 +68,7 @@ class CameraRegistrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_all_child_sensors_share_recorder_without_deprecated_field(self):
         with patch.object(t.h, "DeviceInfo", ModernDeviceInfo):
-            for platform, per_camera in ((t.sensor, 17), (t.binary, 23)):
+            for platform, per_camera in ((t.sensor, 18), (t.binary, 23)):
                 entities = []
                 await platform.async_setup_entry(self.hass, self.entry, entities.extend)
                 children = [e for e in entities if hasattr(e, "_cam_id")]

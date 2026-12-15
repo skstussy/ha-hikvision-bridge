@@ -68,6 +68,7 @@ def load_video_modules(names=("video", "coordinator", "sensor")):
         OptionsFlowWithReload=OptionsFlowWithReload,
     )
     module("homeassistant.helpers")
+    module("homeassistant.helpers.storage", Store=Mock())
     module("homeassistant.helpers.aiohttp_client", async_get_clientsession=Mock())
     module(
         "homeassistant.helpers.update_coordinator",

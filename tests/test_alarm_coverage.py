@@ -30,6 +30,76 @@ class AlarmCoverageTests(unittest.IsolatedAsyncioTestCase):
         await c.async_request_refresh()
         self.stream = t.binary.HikvisionNVRAlarmStreamBinary(c, c.entry, "TEST")
 
+    async def test_channel_zero_is_opt_in_and_never_a_physical_camera(self):
+        fixture = t.IntegrationTests()
+        await fixture.asyncSetUp()
+        c = fixture.c
+        self.addAsyncCleanup(c.audio.async_stop_all_native_streams)
+        self.addAsyncCleanup(c.video.async_stop_all_monitors)
+        fixture.responses["/ISAPI/Streaming/channels"] = t.STREAMS.replace(
+            "</StreamingChannelList>", "<StreamingChannel><id>001</id></StreamingChannel></StreamingChannelList>"
+        )
+        await c.async_request_refresh()
+        self.assertEqual([cam["id"] for cam in c.data["cameras"]], ["1"])
+        self.assertFalse(c.observed_camera("0"))
+        self.assertEqual(len(t.camera._entities(c, c.entry, "TEST")), 1)
+        c.entry.options["channel_zero"] = True
+        camera, mosaic = t.camera._entities(c, c.entry, "TEST")
+        self.assertIsInstance(camera, t.camera.HikvisionCameraEntity)
+        self.assertNotIn("channel", mosaic.extra_state_attributes)
+        self.assertEqual(mosaic.extra_state_attributes["bridge_role"], "channel_zero")
+        self.assertEqual(mosaic.extra_state_attributes["entry_id"], "A")
+        self.assertEqual(mosaic._attr_device_info["identifiers"], {(t.m.DOMAIN, "TEST")})
+        c.username, c.password = "example", "hidden@:/"
+        self.assertTrue((await mosaic.stream_source()).endswith("/Streaming/Channels/001"))
+        self.assertNotIn("hidden", str(mosaic.extra_state_attributes))
+        c.last_update_success = False
+        self.assertIsNone(await mosaic.stream_source())
+        c.last_update_success = True
+        c.recorder_mismatch = True
+        self.assertIsNone(await mosaic.stream_source())
+        c.recorder_mismatch = False
+        c.entry.options["channel_zero"] = False
+        self.assertIsNone(await mosaic.stream_source())
+
+    async def test_channel_zero_is_stopped_on_recorder_mismatch(self):
+        c = self.c
+        c.entry.options["channel_zero"] = True
+        mosaic = t.camera.HikvisionChannelZero(c, c.entry, "TEST")
+        c.channel_zero_entity = mosaic
+        stream = mosaic.stream = NS(stop=AsyncMock(), dynamic_stream_settings=NS(preload_stream=True))
+        await c._block_recorder()
+        self.assertIsNone(mosaic.stream)
+        self.assertFalse(stream.dynamic_stream_settings.preload_stream)
+        stream.stop.assert_awaited_once()
+        self.assertIsNone(await mosaic.stream_source())
+
+    async def test_channel_zero_heartbeats_do_not_overwrite_alarm_history(self):
+        def send(state, channel):
+            raw = message("videoLoss", state).replace(b"<channelID>1", f"<channelID>{channel}".encode())
+            t.alarm.apply_alert(self.c, ET.fromstring(raw))
+
+        send("active", 1)
+        for _ in range(75):
+            send("inactive", 0)
+        state = self.stream.extra_state_attributes
+        self.assertEqual(state["alarm_messages_received"], 76)
+        self.assertEqual(state["alarm_heartbeats"], 75)
+        self.assertIsNotNone(state["alarm_last_heartbeat"])
+        self.assertEqual(len(state["alarm_recent_messages"]), 1)
+        self.assertEqual(state["last_event_channel"], "1")
+        self.assertTrue(self.c._alarm_states["video_loss_1"])
+        send("inactive", 1)
+        self.assertFalse(self.c._alarm_states["video_loss_1"])
+        send("active", 0)
+        send("inactive", 99)
+        state = self.stream.extra_state_attributes
+        self.assertEqual(state["alarm_events_ignored"], 2)
+        self.assertEqual(state["alarm_events_applied"], 2)
+        self.assertEqual(state["alarm_heartbeats"], 75)
+        self.assertEqual(state["alarm_messages_received"], 79)
+        self.assertEqual(len(state["alarm_recent_messages"]), 4)
+
     async def test_truncated_section_does_not_consume_next_event(self):
         async def chunks(size):
             yield b"<EventNotificationAlert><broken>"
@@ -59,6 +129,45 @@ class AlarmCoverageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sum(e.is_on for e in alarms), index if state == "active" else 11-index)
         self.assertEqual(self.stream.extra_state_attributes["alarm_events_applied"], 22)
         self.assertIsNotNone(self.stream.extra_state_attributes["last_event_at"])
+
+    async def test_last_motion_tracks_repeated_active_reports_per_channel(self):
+        c = self.c
+        c._alarm_states["stream_connected"] = True
+        c.data["cameras"].append({**c.data["cameras"][0], "id": "2"})
+        first, second = (t.binary.HikvisionCameraMotionBinary(c, "TEST", i) for i in (1, 2))
+        self.assertIsNone(first.extra_state_attributes["last_motion_at"])
+        with patch.object(t.alarm, "datetime") as clock, patch.object(c.video, "signal_motion") as signal:
+            for sec in ("01", "02"):
+                stamp = f"2026-12-15T12:00:{sec}+00:00"
+                clock.now.return_value.isoformat.return_value = stamp
+                t.alarm.apply_alert(c, ET.fromstring(message("VMD")))
+                self.assertEqual(first.extra_state_attributes["last_motion_at"], stamp)
+            signal.assert_called_once_with("1")
+        self.assertIsNone(second.extra_state_attributes["last_motion_at"])
+        t.alarm.apply_alert(c, ET.fromstring(message("motion").replace(b"1</channelID>", b"2</channelID>")))
+        self.assertIsNotNone(second.extra_state_attributes["last_motion_at"])
+        t.alarm.apply_alert(c, ET.fromstring(message("VMD", "inactive")))
+        t.alarm.apply_alert(c, ET.fromstring(message("diskFull")))
+        self.assertFalse(first.is_on)
+        self.assertEqual(first.extra_state_attributes["last_motion_at"], stamp)
+
+    async def test_motion_history_outlives_stream_but_not_camera_identity(self):
+        c = self.c
+        motion = t.binary.HikvisionCameraMotionBinary(c, "TEST", 1)
+        for state in ("inactive", "invalid"):
+            t.alarm.apply_alert(c, ET.fromstring(message("VMD", state)))
+        self.assertIsNone(motion.extra_state_attributes["last_motion_at"])
+        t.alarm.apply_alert(c, ET.fromstring(message("VMD")))
+        stamp = motion.extra_state_attributes["last_motion_at"]
+        self.assertTrue(stamp)
+        c._alarm_states.clear()
+        self.assertFalse(motion.available)
+        self.assertEqual(motion.extra_state_attributes["last_motion_at"], stamp)
+        c._invalidate_observations("1")
+        self.assertIsNone(motion.extra_state_attributes["last_motion_at"])
+        c.observed_camera("1")["online"] = False
+        t.alarm.apply_alert(c, ET.fromstring(message("VMD")))
+        self.assertIsNone(motion.extra_state_attributes["last_motion_at"])
 
     async def test_history_bounds_and_snapshots(self):
         for n in range(56):

@@ -33,6 +33,35 @@ def _get_coordinator(hass: HomeAssistant, entry_id: str | None = None):
     return coordinators[0] if coordinators else None
 
 
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/motion_history",
+        vol.Required("entity_id"): str,
+        vol.Required("day"): str,
+        vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0, max=90000)),
+    }
+)
+@async_response
+async def async_handle_motion_history(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Page one camera's event times without exposing recorder URLs."""
+    identifier = msg["entity_id"]
+    if not connection.user or not connection.user.permissions.check_entity(identifier, POLICY_READ):
+        raise Unauthorized
+    for coordinator in _iter_coordinators(hass):
+        entity = coordinator.entities.get(identifier)
+        if entity is None or coordinator.recorder_mismatch or not coordinator.motion_history:
+            continue
+        channel = getattr(entity, "_cam_id", None)
+        camera = coordinator.observed_camera(channel)
+        if not camera or camera.get("identity_uncertain") or channel not in coordinator.motion_history.channels:
+            break
+        page = coordinator.motion_history.page(channel, msg["day"], msg.get("offset", 0))
+        if page is not None:
+            connection.send_result(msg["id"], page)
+            return
+    connection.send_error(msg["id"], "not_found", "Motion history unavailable")
+
+
 def _collect_debug_events(
     hass: HomeAssistant, entry_id: str | None, camera_id: str | None, limit: int
 ) -> list[dict]:

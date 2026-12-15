@@ -63,6 +63,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         c._stream_profile_by_camera = {}
         c._playback_debug_by_camera = {}
         c._alarm_states, c._alarm_inputs = {}, []
+        c.last_motion_at = {}
         c._control_locks = {}
         c._debug_enabled = False
         c.async_update_listeners = Mock()

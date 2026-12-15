@@ -24,6 +24,8 @@ For a camera with `identity_uncertain: true`, check the channel assignment and c
 
 ## Options
 
+The [Channel Zero grid](streaming.md#channel-zero-grid) is opt-in. It exposes the entire recorder mosaic as a separate camera. Check viewing permissions before enabling it.
+
 Open **Diagnostics and trusted runtimes** in the integration options to select debug categories and trusted FFmpeg, video model or individual audio model locations. Leave paths blank for the defaults. Service overrides must match the approved locations. Saving options reloads the integration. Check manually started monitors afterwards.
 
 See [Audio Sentinel](audio-sentinel.md) for the separate recorder-wide model cache and [Optional runtimes](optional-runtimes.md) for additional dependencies.

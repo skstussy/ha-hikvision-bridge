@@ -185,7 +185,8 @@ def build_rtsp_direct_url(
     username: str, password: str, host: str, stream_id: str | int, port: int = 554
 ) -> str:
     user, pw = _quote_credentials(username, password)
-    return f"rtsp://{user}:{pw}@{url_host(host)}:{port}/Streaming/Channels/{stream_id}/?transportmode=unicast"
+    path = f"rtsp://{user}:{pw}@{url_host(host)}:{port}/Streaming/Channels/{stream_id}"
+    return path if stream_id == "001" else f"{path}/?transportmode=unicast"
 
 
 def inject_rtsp_credentials(

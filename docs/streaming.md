@@ -8,6 +8,25 @@ entity: camera.front_yard
 camera_view: live
 ```
 
+## Channel Zero grid
+
+A compatible NVR can combine the cameras into a single video feed. [Hikvision calls this Channel Zero](https://enpinfo.hikvision.com/hkwsen/unzip/20230109114543_28829_doc/GUID-15692715-AE41-45F4-A064-16A438E9A2DE.html). The feature is optional. The default grid uses separate streams.
+
+**Check who can view the whole grid before enabling it.** The composite shows the recorder's entire configured layout, including feeds omitted from a dashboard. Individual camera visibility rules cannot hide part of an encoded picture.
+
+1. Verify that the NVR supplies Channel Zero and note the camera order, rows and columns in its live view settings. The bridge never enables encoding or changes the recorder layout.
+2. In **Settings → Devices & services → HA Hikvision Bridge**, open the recorder's options. Enable **Expose Channel Zero camera (001)** and save. The integration reloads and adds a camera on the recorder device. Its stream uses the recorder credentials already in Home Assistant.
+3. In the full card editor set **Grid video source** to **Channel Zero**. Set **Channel Zero tile order** to match the recorder. For eight channels in a three-by-three grid with an empty bottom-right tile, add these lines to the card YAML.
+
+```yaml
+grid_source: channel_zero
+channel_zero_layout: "1,2,3/4,5,6/7,8,0"
+```
+
+Separate rows with a slash and columns with commas. Use 0 for a blank cell. Equal-sized cells are supported. Leave the order empty for a square layout in ascending channel order. Confirm the numbered overlay matches the picture before using it. Select a tile to open the corresponding individual camera. The composite stays muted and is excluded from PTZ, playback controls and Sentinel microphone selection.
+
+Select **Individual streams** to switch back for this session. The card also falls back for mixed recorders, playback, a missing composite entity, invalid tile order, or a stream that fails to start within 20 seconds. Use individual streams for asymmetric layouts. To return permanently, set `grid_source: individual`.
+
 ## Profile and mode
 
 The **profile** selects an encoded stream on the recorder. The bridge prefers `sub` by default where available. Try it for a multi-camera grid. Select `main` when detail matters more than bandwidth. Check `available_stream_profiles`, `stream_profile`, `stream_id` and the reported resolution on the camera.

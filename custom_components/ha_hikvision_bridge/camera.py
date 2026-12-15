@@ -6,6 +6,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
 from .const import (
+    CONF_CHANNEL_ZERO,
     DEFAULT_STREAM_MODE,
     DOMAIN,
     STREAM_MODE_RTSP,
@@ -14,7 +15,13 @@ from .const import (
     STREAM_MODE_WEBRTC,
     STREAM_MODE_WEBRTC_DIRECT,
 )
-from .helpers import build_camera_device_info, get_dvr_serial, register_discovery
+from .helpers import (
+    build_camera_device_info,
+    build_nvr_device_info,
+    build_rtsp_direct_url,
+    get_dvr_serial,
+    register_discovery,
+)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -30,7 +37,66 @@ def _entities(coordinator, entry, dvr_serial):
         HikvisionCameraEntity(coordinator, dvr_serial, cam["id"])
         for cam in coordinator.data.get("cameras", [])
     ]
+    if getattr(entry, "options", {}).get(CONF_CHANNEL_ZERO):
+        entities.append(HikvisionChannelZero(coordinator, entry, dvr_serial))
     return entities
+
+
+class HikvisionChannelZero(CoordinatorEntity, Camera):
+    """Optional recorder mosaic. Never register it as an individual channel."""
+
+    _attr_supported_features = CameraEntityFeature.STREAM
+    _attr_has_entity_name = True
+    _attr_name = "Channel Zero"
+    use_stream_for_stills = True
+
+    def __init__(self, coordinator, entry, dvr_serial):
+        CoordinatorEntity.__init__(self, coordinator)
+        Camera.__init__(self)
+        self._entry = entry
+        self._attr_unique_id = f"hikvision_{dvr_serial}_channel_zero"
+        self._attr_device_info = build_nvr_device_info(
+            dvr_serial, entry, coordinator.data.get("device_xml")
+        )
+
+    @property
+    def available(self):
+        c = self.coordinator
+        return (
+            c.last_update_success and not c.recorder_mismatch
+            and c.entry_state in ("setting_up", "ready")
+            and bool(self._entry.options.get(CONF_CHANNEL_ZERO))
+        )
+
+    @property
+    def extra_state_attributes(self):
+        return {"entry_id": self._entry.entry_id, "bridge_role": "channel_zero", "stream_id": "001"}
+
+    async def stream_source(self):
+        if not self.available:
+            return None
+        c = self.coordinator
+        return build_rtsp_direct_url(c.username, c.password, c.host, "001", c.rtsp_port)
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.coordinator.channel_zero_entity = self
+
+    def detach_stream(self):
+        previous, self.stream = self.stream, None
+        if previous is not None:
+            settings = getattr(previous, "dynamic_stream_settings", None)
+            if settings is not None:
+                settings.preload_stream = False
+            self.coordinator.track_stream_stop("0", previous)
+
+    async def async_will_remove_from_hass(self):
+        c = self.coordinator
+        if getattr(c, "channel_zero_entity", None) is self:
+            c.channel_zero_entity = None
+        if c.entry_state in ("unloading", "partial_unload", "cleanup_failed"):
+            self.detach_stream()
+        await super().async_will_remove_from_hass()
 
 
 class HikvisionCameraEntity(CoordinatorEntity, Camera):

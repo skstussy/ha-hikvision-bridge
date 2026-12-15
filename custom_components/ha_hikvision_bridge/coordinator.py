@@ -20,6 +20,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import alarm
+from .motion_history import MotionHistory, motion_store
 from .audio import HikvisionAudioManager
 from .audio_classifier import HikvisionAudioClassifier
 from .sentinel import AudioSentinel
@@ -182,6 +183,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
     recorder_device_id: str | None = None
     expected_serial: str | None = None
     recorder_mismatch = False
+    motion_history: MotionHistory | None = None
     _resume_alerts = False
     _alarm_stream_task: asyncio.Task | None = None
 
@@ -202,6 +204,9 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         self.verify_ssl = entry.data.get(CONF_VERIFY_SSL, False)
         self.rtsp_port = DEFAULT_RTSP_PORT
         self._alarm_states = {"stream_connected": False}
+        # Per-camera history survives event-stream reconnects, unlike live alarm states.
+        self.last_motion_at: dict[str, str] = {}
+        self.motion_history = MotionHistory(motion_store(hass, entry.entry_id))
         self._alarm_inputs = []
         self._ptz_capability_cache: dict[str, tuple] = {}
         self._control_locks: dict[str, asyncio.Lock] = {}
@@ -1415,6 +1420,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         self.expected_serial = serial
 
     async def _async_update_data(self):
+        if self.motion_history:
+            await self.motion_history.async_load()
         return await self._async_fetch_state()
 
     async def _async_fetch_state(self):
@@ -1509,6 +1516,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         )
 
         streams_by_camera = parse_streaming_channels(streaming_channels_xml)
+        # A composite is not an input, PTZ target or Sentinel microphone.
+        streams_by_camera.pop("0", None)
 
         # The rest of discovery may take seconds or fail. Revoke the old
         # profile immediately, but only a completed poll can restore it.
@@ -1526,7 +1535,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         cameras_by_id: dict[str, dict] = {
             str(channel.get("id")): dict(channel)
             for channel in proxy_channels
-            if channel.get("id") is not None
+            if channel.get("id") is not None and str(channel["id"]) != "0"
         }
 
         for cam_id, streams_for_camera in streams_by_camera.items():
@@ -1763,6 +1772,13 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             await self.async_stop_detached_streams(during_refresh=True)
         await self._reconcile_channels(cameras_by_id)
         self.recorder_mismatch = False
+        if self.motion_history:
+            self.motion_history.observe(cameras_by_id, self._alarm_states.get("stream_connected", False), dt_util.now())
+            for channel, summary in self.motion_history.summaries.items():
+                if summary["last_motion_at"]:
+                    self.last_motion_at[channel] = summary["last_motion_at"]
+                else:
+                    self.last_motion_at.pop(channel, None)
         if self._resume_alerts:
             await self.async_start_alarm_stream()
         if alarm_inputs is not None:
@@ -1835,6 +1851,9 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         )
 
     def _invalidate_observations(self, channel):
+        self.last_motion_at.pop(channel, None)
+        if self.motion_history:
+            self.motion_history.forget(channel)
         self._playback_debug_by_camera.pop(channel, None)
         self._ptz_capability_cache.pop(channel, None)
         entity = self._find_camera_entity(channel)
@@ -1849,8 +1868,11 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         # A failed refresh leaves HA's previous inventory in memory. Block
         # access before yielding to teardown, including pending predictions.
         self.recorder_mismatch = True
+        if (mosaic := getattr(self, "channel_zero_entity", None)) is not None:
+            mosaic.detach_stream()
         self._resume_alerts = self._resume_alerts or self._alarm_stream_task is not None
         self._alarm_states.clear()
+        self.last_motion_at.clear()
         self._alarm_inputs.clear()
         self._alarm_input_events = {}
         for camera in (self.data or {}).get("cameras", []):
@@ -1950,6 +1972,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             async with sentinel.lock:
                 await sentinel.stop()
         if self.entry_state in ("unloading", "partial_unload", "cleanup_failed"):
+            if (mosaic := getattr(self, "channel_zero_entity", None)) is not None:
+                mosaic.detach_stream()
             for entity in getattr(self, "entities", {}).values():
                 if entity.stream is not None:
                     entity.detach_stream()
@@ -1959,6 +1983,9 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             self.audio.async_stop_all_native_streams(),
             self.video.async_stop_all_monitors(),
         )
+
+        if self.motion_history:
+            await self.motion_history.async_flush()
 
     async def async_set_stream_profile(self, cam_id: str, profile: str) -> None:
         cam_key = str(cam_id)

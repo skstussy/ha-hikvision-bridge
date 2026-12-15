@@ -47,6 +47,7 @@ def _entities(coordinator, entry, dvr_serial):
         entities.extend(
             [
                 HikvisionCameraInfoSensor(coordinator, dvr_serial, cam_id),
+                HikvisionMotionTodaySensor(coordinator, dvr_serial, cam_id),
                 HikvisionCameraStreamSensor(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioLevelSensor(coordinator, dvr_serial, cam_id),
                 HikvisionCameraAudioPeakSensor(coordinator, dvr_serial, cam_id),
@@ -102,6 +103,39 @@ class BaseCameraEntity(CoordinatorEntity):
     @property
     def device_info(self):
         return build_camera_device_info(self._dvr_serial, self._cam(), self.coordinator.recorder_device_id)
+
+
+class HikvisionMotionTodaySensor(BaseCameraEntity, SensorEntity):
+    _attr_has_entity_name = True
+    _attr_name = "Motion today"
+    _attr_icon = "mdi:motion-sensor"
+    _unrecorded_attributes = frozenset({"motion_days"})
+
+    def __init__(self, coordinator, dvr_serial, cam_id):
+        super().__init__(coordinator, dvr_serial, cam_id)
+        self._attr_unique_id = f"hikvision_{dvr_serial}_camera_{cam_id}_motion_today"
+
+    def _summary(self):
+        history = self.coordinator.motion_history
+        return history.summaries.get(self._cam_id, {}) if history else {}
+
+    @property
+    def native_value(self):
+        days = self._summary().get("motion_days")
+        return days[0]["count"] if days else None
+
+    @property
+    def extra_state_attributes(self):
+        summary = self._summary()
+        return {
+            "entry_id": self.coordinator.entry.entry_id,
+            "channel": self._cam_id,
+            "bridge_role": "motion_today",
+            **summary,
+            "monitoring": bool(
+                summary.get("monitoring") and self.coordinator.data["alarm_states"].get("stream_connected")
+            ),
+        }
 
 
 class BaseCameraAudioSensor(CoordinatorEntity):
