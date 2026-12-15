@@ -388,6 +388,12 @@ audio_sentinel:
       example: [birdsong, dog_bark, speech]
       selector:
         object:
+    sound_profiles:
+      name: Per-camera sound preferences
+      description: Set sounds and optional thresholds from 0.01 to 1 for each channel. Use inherit to remove a profile. Send separately.
+      example: {"1": {"sounds": ["birdsong"], "thresholds": {"birdsong": 0.85}}, "2": "inherit"}
+      selector:
+        object:
     entry_id:
       name: Recorder entry ID
       description: Required when more than one recorder is configured.

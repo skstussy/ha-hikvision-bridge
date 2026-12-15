@@ -51,8 +51,10 @@ from .coordinator import HikvisionCoordinator
 from .motion_history import motion_store, sentinel_store
 from .helpers import get_dvr_serial, safe_find_text
 from .audio_model import DEFAULT_SOUNDS, SOUNDS
-from .sentinel import CHANNELS_OPTION, SOUNDS_OPTION, OPTION as SENTINEL_OPTION
+from .sentinel import CHANNELS_OPTION, PROFILES_OPTION, SOUNDS_OPTION, OPTION as SENTINEL_OPTION
 from .websocket import (
+    async_handle_dashboard,
+    async_handle_diagnostics,
     async_handle_get_debug_events,
     async_handle_motion_history,
     async_handle_sentinel_history,
@@ -73,6 +75,12 @@ def _sample(value):
     return value
 
 
+def _sound_threshold(value):
+    if type(value) not in (int, float) or not 0.01 <= value <= 1:
+        raise vol.Invalid("Use a minimum confidence from 0.01 to 1")
+    return float(value)
+
+
 def _finite_float(value):
     result = vol.Coerce(float)(value)
     if not math.isfinite(result):
@@ -81,10 +89,16 @@ def _finite_float(value):
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    from homeassistant.loader import async_get_integration
+
+    integration = await async_get_integration(hass, DOMAIN)
+    hass.data[f"{DOMAIN}_version"] = integration.version
     hass.data.setdefault(DOMAIN, {})
     async_register_command(hass, async_handle_webrtc_url)
     async_register_command(hass, async_handle_get_debug_events)
     async_register_command(hass, async_handle_motion_history)
+    async_register_command(hass, async_handle_dashboard)
+    async_register_command(hass, async_handle_diagnostics)
     async_register_command(hass, async_handle_sentinel_history)
     async_register_command(hass, async_handle_get_isapi_catalog)
     async_register_command(hass, async_handle_get_isapi_probe_results)
@@ -604,6 +618,31 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             entry = coordinator.entry
             options = dict(entry.options)
             sounds = call.data.get("sounds")
+            changes = call.data.get("sound_profiles")
+            if changes is not None:
+                if not changes or enabled is not None or "channels" in call.data or sounds is not None:
+                    raise ServiceValidationError("Save sound profiles separately from recorder settings")
+                profiles = dict(options.get(PROFILES_OPTION, {}))
+                available = {str(cam["id"]) for cam in coordinator.data.get("cameras", [])
+                             if not cam.get("identity_uncertain")}
+                for channel, profile in changes.items():
+                    if channel not in available or getattr(coordinator, "recorder_mismatch", False):
+                        raise ServiceValidationError("Choose a verified camera on this recorder")
+                    if profile == "inherit":
+                        profiles.pop(channel, None)
+                        continue
+                    labels = sorted(set(profile["sounds"]))
+                    thresholds = profile.get("thresholds", {})
+                    if not labels or not set(labels) <= SOUNDS.keys() or not thresholds.keys() <= set(labels):
+                        raise ServiceValidationError("Select supported sounds and matching thresholds")
+                    profiles[channel] = {"sounds": labels, "thresholds": dict(thresholds)}
+                if profiles:
+                    options[PROFILES_OPTION] = profiles
+                else:
+                    options.pop(PROFILES_OPTION, None)
+                hass.config_entries.async_update_entry(entry, options=options)
+                sentinel.select_sounds(sentinel.sounds, profiles)
+                return
             if enabled is None and (sounds is None or "channels" in call.data):
                 raise ServiceValidationError("Specify enabled when changing camera monitoring")
             if enabled is not None:
@@ -838,6 +877,12 @@ async def _async_register_services(hass: HomeAssistant, service_domain: str) -> 
             vol.Optional("entry_id"): cv.string, vol.Optional("enabled"): cv.boolean,
             vol.Optional("channels"): vol.Any("all", [vol.Any(str, int)]),
             vol.Optional("sounds"): vol.Any("default", [str]),
+            vol.Optional("sound_profiles"): {
+                str: vol.Any("inherit", {
+                    vol.Required("sounds"): [str],
+                    vol.Optional("thresholds"): {str: _sound_threshold},
+                }),
+            },
         }),
     )
     hass.services.async_register(

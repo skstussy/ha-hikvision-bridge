@@ -420,6 +420,10 @@ class HikvisionNVRSystemInfoSensor(BaseNVREntity, SensorEntity):
         return {
             "entry_id": self._entry.entry_id,
             "device_name": nvr.get("name"),
+            "last_poll": nvr.get("last_poll"),
+            "device_info_ms": nvr.get("device_info_ms"),
+            "dashboard_api": nvr.get("dashboard_api"),
+            "backend_version": getattr(getattr(self.coordinator, "hass", None), "data", {}).get(f"{DOMAIN}_version"),
             "nvr_name": nvr.get("name"),
             "model": nvr.get("model"),
             "manufacturer": nvr.get("manufacturer", "Hikvision"),
@@ -591,7 +595,9 @@ class HikvisionCameraAudioClassifierThresholdSensor(BaseCameraAudioSensor, Senso
 
 
 class HikvisionCameraAudioStreamStatusSensor(BaseCameraAudioSensor, SensorEntity):
-    _unrecorded_attributes = frozenset({"sentinel_sound_options", "sentinel_sound_defaults", "sentinel_sounds"})
+    _unrecorded_attributes = frozenset({
+        "sentinel_sound_options", "sentinel_sound_defaults", "sentinel_sounds", "sentinel_profile"
+    })
 
     def __init__(self, coordinator, dvr_serial, cam_id):
         super().__init__(coordinator, dvr_serial, cam_id, "Audio Stream Status", "native_stream_status")
@@ -618,6 +624,9 @@ class HikvisionCameraAudioStreamStatusSensor(BaseCameraAudioSensor, SensorEntity
                 "native_stream_frames": state.get("native_stream_frames"),
                 "native_stream_bytes": state.get("native_stream_bytes"),
                 "native_stream_restart_count": state.get("native_stream_restart_count"),
+                "sentinel_profile": getattr(getattr(self.coordinator, "sentinel", None), "profiles", {}).get(
+                    str(self._cam_id), {}
+                ),
                 **(self.coordinator.sentinel.summary() if hasattr(self.coordinator, "sentinel") else {}),
             }
         )

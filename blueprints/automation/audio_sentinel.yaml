@@ -13,10 +13,20 @@ blueprint:
         select:
           multiple: true
           options:
+            - airplane
+            - alarm_clock
             - baby_cry
+            - bicycle_bell
             - birdsong
+            - buzzer
             - car_alarm
             - cat_meow
+            - chainsaw
+            - clapping
+            - cough
+            - cricket
+            - crying
+            - dishes
             - dog_bark
             - dog_howl
             - door_slam
@@ -25,23 +35,43 @@ blueprint:
             - fire_alarm
             - fireworks
             - footsteps
+            - frog
             - glass_break
+            - growling
             - gunshot
+            - hammer
+            - helicopter
             - horn
+            - horse
             - impact
             - insect
+            - keys_jangling
             - knock
+            - laughter
+            - lawn_mower
             - music
             - power_tool
+            - purring
             - rain
             - rooster
             - scream
             - shout
+            - singing
             - siren
+            - skidding
+            - sliding_door
             - smoke_alarm
+            - sneeze
+            - snoring
             - speech
             - thunder
+            - train
+            - typing
+            - vacuum_cleaner
             - vehicle
+            - water_tap
+            - waves
+            - whistling
             - wind
     channels:
       name: Channel numbers

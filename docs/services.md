@@ -36,7 +36,7 @@ Use timed commands for [PTZ](ptz.md). The bridge rejects `continuous: true` and 
 
 | Action | Purpose |
 | --- | --- |
-| `audio_sentinel` | Save recorder-wide enablement and optionally change microphone selection. |
+| `audio_sentinel` | Change recorder monitoring, channels or sounds. Send [camera profiles](audio-sentinel.md#camera-profiles) in a separate call. |
 | `audio_enable`, `audio_disable` | Enable or disable analytics on one channel. |
 | `audio_start_stream`, `audio_stop_stream` | Start or stop a single FFmpeg audio stream. |
 | `audio_enable_classifier`, `audio_disable_classifier` | Toggle individual classification separately from levels. |

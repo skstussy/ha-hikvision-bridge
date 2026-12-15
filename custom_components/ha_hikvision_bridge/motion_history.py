@@ -170,6 +170,14 @@ class DailyHistory:
             if cam["last"] is not None else None,
         }
 
+    def dashboard(self, channel, day):
+        """Bound dashboard traffic, retaining full counts and the existing history pager."""
+        page = self.page(channel, day, 0)
+        if page is None:
+            return None
+        row = self.channels[channel]["days"][day]
+        return {"total": page["total"], "events": [self._event(row, item) for item in row["events"][-512:]]}
+
     def page(self, channel, day, offset):
         if day not in {row["date"] for row in self.summaries.get(channel, {}).get(self.days_key, ())}:
             return None

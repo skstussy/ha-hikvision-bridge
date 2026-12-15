@@ -17,6 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 OPTION = "audio_sentinel_enabled"
 CHANNELS_OPTION = "audio_sentinel_channels"
 SOUNDS_OPTION = "audio_sentinel_sounds"
+PROFILES_OPTION = "audio_sentinel_profiles"
 FRESH_SECONDS = 15
 SAMPLE_RATE = 16000
 
@@ -33,6 +34,7 @@ class AudioSentinel:
         self.c = coordinator
         configured = getattr(coordinator.entry, "options", {}).get(SOUNDS_OPTION)
         self.sounds = frozenset(DEFAULT_SOUNDS if configured is None else configured) & SOUNDS.keys()
+        self.profiles = dict(getattr(coordinator.entry, "options", {}).get(PROFILES_OPTION, {}))
         saved = getattr(coordinator.entry, "options", {}).get(CHANNELS_OPTION, "all")
         # Only an explicit "all" (or a legacy entry) includes newly discovered cameras.
         self.channels = None if saved == "all" else frozenset(
@@ -62,14 +64,22 @@ class AudioSentinel:
     def includes(self, cam):
         return self.channels is None or str(cam) in self.channels
 
-    def select_sounds(self, sounds):
+    def select_sounds(self, sounds, profiles=None):
         """Change recorder-wide event filters without restarting microphone taps."""
         self.sounds = set(sounds)
-        if self.last.get("label") not in self.sounds:
+        if profiles is not None:
+            self.profiles = profiles
+
+        def matches(cam, label, confidence):
+            profile = self.profiles.get(cam, {})
+            return (label in profile.get("sounds", self.sounds)
+                    and confidence >= profile.get("thresholds", {}).get(label, 0))
+
+        if not matches(self.last.get("channel"), self.last.get("label"), self.last.get("confidence", 0)):
             self.last.clear()
-        for session in self.sessions.values():
+        for cam, session in self.sessions.items():
             state = session["state"]
-            if state["classifier_label"] not in self.sounds:
+            if not matches(cam, state["classifier_label"], state.get("classifier_confidence") or 0):
                 self._cancel_expiry(session)
                 state.update(classifier_current=False, classifier_label="ambient", classifier_confidence=0.0)
         self.c.async_update_listeners()
@@ -396,8 +406,11 @@ class AudioSentinel:
         session["analysed"] = now
         conf = self.c.audio.get_config(cam)
         threshold = float(conf["classifier_threshold"])
+        profile = self.profiles.get(cam, {})
+        sounds = profile.get("sounds", self.sounds)
+        thresholds = profile.get("thresholds", {})
         accepted = [(key, score) for key, score in scores.items()
-                    if key in self.sounds and score > 0 and score >= threshold]
+                    if key in sounds and score > 0 and score >= thresholds.get(key, threshold)]
         label, score = max(accepted, key=lambda item: item[1], default=("ambient", 0.0))
         state = session["state"]
         before = state["classifier_current"], state["classifier_label"]
@@ -417,7 +430,7 @@ class AudioSentinel:
             payload = {
                 **self.c._event_identity(cam), "channel": cam, "label": key,
                 "camera_name": self.c.media_camera(cam).get("name") or f"Camera {cam}",
-                "confidence": round(value, 4), "threshold": threshold, "backend": "yamnet",
+                "confidence": round(value, 4), "threshold": thresholds.get(key, threshold), "backend": "yamnet",
                 "source": "yamnet", "sentinel": True,
             }
             self.last = dict(label=key, channel=cam, confidence=payload["confidence"], timestamp=now)

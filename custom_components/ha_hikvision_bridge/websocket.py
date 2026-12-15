@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime
+import time
+
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components.websocket_api import (
@@ -11,6 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import Unauthorized
 
 from .const import DOMAIN
+from .helpers import safe_find_text
 from .isapi_probe import async_run_probe, build_catalog_snapshot
 
 
@@ -80,6 +85,90 @@ def _send_history(hass, connection, msg, kind):
             return
     connection.send_error(msg["id"], "not_found", f"{kind.title()} history unavailable")
 
+
+def _dashboard_camera(hass, connection, identifier):
+    if not connection.user or not connection.user.permissions.check_entity(identifier, POLICY_READ):
+        raise Unauthorized
+    for coordinator in _iter_coordinators(hass):
+        entity = coordinator.entities.get(identifier)
+        channel = getattr(entity, "_cam_id", None)
+        if not channel or coordinator.recorder_mismatch:
+            continue
+        cam = coordinator.observed_camera(channel)
+        if cam and not cam.get("identity_uncertain"):
+            return coordinator, channel, cam.get("identity_revision")
+    return None
+
+
+@websocket_command({
+    vol.Required("type"): f"{DOMAIN}/dashboard",
+    vol.Required("entity_id"): str,
+    vol.Required("day"): str,
+    vol.Optional("recordings", default=False): bool,
+})
+@async_response
+async def async_handle_dashboard(hass, connection, msg):
+    """One HA-local day. Only an explicit recording request contacts the NVR."""
+    target = _dashboard_camera(hass, connection, msg["entity_id"])
+    if not target:
+        connection.send_error(msg["id"], "not_found", "Camera unavailable")
+        return
+    coordinator, channel, _ = target
+    day = msg["day"]
+    result = {"day": day}
+    for kind in ("motion", "sentinel"):
+        history = getattr(coordinator, f"{kind}_history", None)
+        if history and channel in history.channels:
+            result[kind] = history.dashboard(channel, day)
+    if msg.get("recordings"):
+        try:
+            async with asyncio.timeout(12):
+                result.update(await coordinator.async_day_windows(channel, day))
+        except Exception:
+            result["search_failed"] = True
+        if target != _dashboard_camera(hass, connection, msg["entity_id"]):
+            connection.send_error(msg["id"], "not_found", "Camera changed")
+            return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_command({
+    vol.Required("type"): f"{DOMAIN}/diagnostics",
+    vol.Required("entity_id"): str,
+})
+@require_admin
+@async_response
+async def async_handle_diagnostics(hass, connection, msg):
+    """No changes to monitoring, camera source or playback. Never return raw errors."""
+    target = _dashboard_camera(hass, connection, msg["entity_id"])
+    if not target:
+        connection.send_error(msg["id"], "not_found", "Camera unavailable")
+        return
+    coordinator, channel, _ = target
+    result = {"clock_seconds": None, "search": "Unavailable"}
+    try:
+        async with asyncio.timeout(5):
+            before = time.time()
+            xml = await coordinator._request_xml("GET", "/ISAPI/System/time")
+            instant = datetime.fromisoformat(safe_find_text(xml, "localTime") or "")
+            if instant.tzinfo:
+                result["clock_seconds"] = round(instant.timestamp() - (time.time() + before) / 2, 1)
+    except Exception:
+        pass
+    try:
+        async with asyncio.timeout(10):
+            now = int(time.time())
+            recent = await coordinator.async_recording_windows(channel, now - 3600, now)
+            if recent["windows"]:
+                result["search"] = "Clips found"
+            elif not recent["partial"]:
+                result["search"] = "No clips in the last hour"
+    except Exception:
+        pass
+    if target != _dashboard_camera(hass, connection, msg["entity_id"]):
+        connection.send_error(msg["id"], "not_found", "Camera changed")
+        return
+    connection.send_result(msg["id"], result)
 
 def _collect_debug_events(
     hass: HomeAssistant, entry_id: str | None, camera_id: str | None, limit: int

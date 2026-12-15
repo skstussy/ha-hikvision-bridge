@@ -1448,7 +1448,9 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             "alarm_inputs": self._alarm_inputs,
         }
 
+        started = time.monotonic()
         device_xml = await self._request_xml("GET", "/ISAPI/System/deviceInfo")
+        latency = round((time.monotonic() - started) * 1000)
         expected_serial = self.entry.data.get("recorder_serial") or self.expected_serial
         serial = safe_find_text(device_xml, "serialNumber")
         if (
@@ -1811,6 +1813,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                     self._alarm_states.pop(f"alarm_input_{ident}", None)
                     events.pop(ident, None)
             self._alarm_inputs[:] = alarm_inputs
+        data["nvr"].update(last_poll=int(time.time()), device_info_ms=latency, dashboard_api=1)
         return data
 
     @cached_property
@@ -2034,6 +2037,94 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             await entity.set_stream_mode(normalized)
             return
 
+    def _recording_clock(self, requested_dt):
+        """Use the same wire clock for playback, diagnostics and the day strip."""
+        mode = getattr(getattr(self, "entry", None), "options", {}).get(CONF_PLAYBACK_CLOCK, "auto")
+        model = str((self.data.get("nvr") or {}).get("model") or "").strip().upper().replace(" ", "")
+        local_wire = mode == "local" or (mode == "auto" and model == "DS-7608NXI-K2/8P(D)")
+        zone = dt_util.as_local(requested_dt).tzinfo if local_wire else dt_util.UTC
+
+        def wire_time(instant):
+            return instant.astimezone(zone).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def clip_time(value):
+            parsed = _parse_hikvision_dt(value)
+            if parsed is not None and local_wire and value.strip().endswith("Z"):
+                return dt_util.as_utc(parsed.replace(tzinfo=zone, fold=requested_dt.astimezone(zone).fold))
+            return parsed
+
+        return local_wire, wire_time, clip_time
+
+    async def async_day_windows(self, channel, day):
+        local = dt_util.now()
+        midnight = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=local.tzinfo)
+        if not 0 <= (local.date() - midnight.date()).days < 30:
+            raise ValueError("Day outside history")
+        start = int(midnight.timestamp())
+        end = int((midnight + timedelta(days=1)).timestamp())
+        return {"start": start, "end": end, **await self.async_recording_windows(channel, start, end)}
+
+    async def async_recording_windows(self, channel, start, end):
+        """Return bounded, credential-free recording ranges without selecting a source."""
+        camera = self.media_camera(channel)
+        if not camera or not camera.get("stream_id") or not 0 < end - start <= 90000:
+            raise UpdateFailed("Invalid recording query")
+        revision = camera.get("identity_revision")
+        track = _recording_track_id(str(camera["id"]))
+        begin = datetime.fromtimestamp(start, dt_util.UTC)
+        finish = datetime.fromtimestamp(end, dt_util.UTC)
+        _, wire, parse = self._recording_clock(begin)
+        search_id = str(uuid4())
+        windows = set()
+        incomplete = False
+        offset = 0
+        for _ in range(4):
+            xml = await self._recording_page(track, wire(begin), wire(finish), search_id, offset)
+            camera = self.media_camera(channel)
+            if not camera or camera.get("identity_revision") != revision or self.recorder_mismatch:
+                raise UpdateFailed("Camera changed")
+            status = (safe_find_text(xml, "responseStatusStrg") or "").upper()
+            count = sum(node.tag.split("}")[-1] == "searchMatchItem" for node in xml.iter())
+            if not count and status not in ("OK", "NO MATCHES", "NO MATCH", "NOMATCHES"):
+                raise UpdateFailed("Unconfirmed recording search")
+            matches = self._parse_playback_matches(xml)
+            if len(matches) != count:
+                incomplete = True
+            for item in matches:
+                if item["track_id"] not in (None, track):
+                    incomplete = True
+                    continue
+                try:
+                    uri = urlsplit(item["playback_uri"])
+                    if uri.scheme not in ("rtsp", "rtsps") or not _matches_track(uri, track):
+                        incomplete = True
+                        continue
+                except ValueError:
+                    incomplete = True
+                    continue
+                left, right = parse(item["start_time"]), parse(item["end_time"])
+                if not left or not right or left >= right:
+                    incomplete = True
+                elif max(left, begin) < min(right, finish):
+                    windows.add((max(start, int(left.timestamp())), min(end, int(right.timestamp()))))
+            if count < 128 and status != "MORE":
+                return {"windows": sorted(windows), "partial": incomplete}
+            offset += count
+        return {"windows": sorted(windows), "partial": True}
+
+    async def _recording_page(self, track_id, search_start, search_end, search_id, offset):
+        payload = f"""<CMSearchDescription version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema">
+  <searchID>{search_id}</searchID>
+  <trackIDList><trackID>{track_id}</trackID></trackIDList>
+  <timeSpanList><timeSpan><startTime>{search_start}</startTime><endTime>{search_end}</endTime></timeSpan></timeSpanList>
+  <maxResults>128</maxResults>
+  <searchResultPosition>{offset}</searchResultPosition>
+</CMSearchDescription>"""
+        return await self._request_xml(
+            "POST", "/ISAPI/ContentMgmt/search", body=payload,
+            headers={"Content-Type": "application/xml"}, expected=(200, 201),
+        )
+
     async def async_playback_seek(
         self,
         cam_id: str,
@@ -2053,41 +2144,14 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         end_dt = _parse_hikvision_dt(end) if end else None
         if requested_dt is None or (end and (end_dt is None or end_dt <= requested_dt)):
             raise UpdateFailed("Invalid recording timestamp or playback interval")
-        # This NVR interprets both ISAPI and RTSP Z fields as wall time. Keep
-        # HA and the card on real instants and translate only at the wire boundary.
-        mode = getattr(getattr(self, "entry", None), "options", {}).get(CONF_PLAYBACK_CLOCK, "auto")
-        model = str((self.data.get("nvr") or {}).get("model") or "").strip().upper().replace(" ", "")
-        local_wire = mode == "local" or (mode == "auto" and model == "DS-7608NXI-K2/8P(D)")
-        zone = dt_util.as_local(requested_dt).tzinfo if local_wire else dt_util.UTC
-
-        def wire_time(instant):
-            return instant.astimezone(zone).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        def clip_time(value):
-            parsed = _parse_hikvision_dt(value)
-            if parsed is not None and local_wire and value.strip().endswith("Z"):
-                return dt_util.as_utc(parsed.replace(tzinfo=zone, fold=requested_dt.astimezone(zone).fold))
-            return parsed
+        local_wire, wire_time, clip_time = self._recording_clock(requested_dt)
 
         search_start = wire_time(requested_dt - timedelta(hours=12))
         search_end = wire_time(end_dt or requested_dt + timedelta(hours=12))
         offset = 0
         search_id = str(uuid4())
         for _ in range(100):
-            payload = f"""<CMSearchDescription version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema">
-  <searchID>{search_id}</searchID>
-  <trackIDList><trackID>{track_id}</trackID></trackIDList>
-  <timeSpanList><timeSpan><startTime>{search_start}</startTime><endTime>{search_end}</endTime></timeSpan></timeSpanList>
-  <maxResults>128</maxResults>
-  <searchResultPosition>{offset}</searchResultPosition>
-</CMSearchDescription>"""
-            xml = await self._request_xml(
-                "POST",
-                "/ISAPI/ContentMgmt/search",
-                body=payload,
-                headers={"Content-Type": "application/xml"},
-                expected=(200, 201),
-            )
+            xml = await self._recording_page(track_id, search_start, search_end, search_id, offset)
             current = self.media_camera(cam_id)
             if not current or current.get("identity_revision") != revision or (
                 "stream_id" in current and not current["stream_id"]

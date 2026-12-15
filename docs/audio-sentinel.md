@@ -13,7 +13,26 @@ Audio Sentinel identifies sounds on selected recorder channels and sends events 
 
 Open **Sentinel → Choose sounds** as an administrator. Search by name and tick the sounds you want. Search only filters the list. **Clear all** lets you start a new selection, and **Restore defaults** selects the original 30. Select at least one label and press **Save sounds**. Cancel discards edits.
 
-One selection applies to all Sentinel microphones on the recorder. Saving leaves the monitoring switch and camera selection unchanged. Existing installations keep the original selection. The extra categories use the same local YAMNet inference pass.
+The recorder selection applies to all microphones without a per-camera profile. Saving leaves the monitoring switch and camera selection unchanged. Existing installations keep the original selection. The extra categories use the same local YAMNet inference pass.
+
+### Camera profiles
+
+Select a camera and choose **Sentinel → Camera sounds**. Each profile replaces the recorder sound list for that channel. An omitted threshold uses the existing camera classifier threshold. Profiles follow channel numbers, including when a camera is replaced. Recheck profiles after moving cameras.
+
+Send profile changes separately from recorder-wide settings. The following example sets two labels for channel 1 and removes the override for channel 2. The service accepts confidence fractions from 0.01 to 1. Other channels keep their existing profiles.
+
+```yaml
+action: ha_hikvision_bridge.audio_sentinel
+data:
+  sound_profiles:
+    "1":
+      sounds: [birdsong, speech]
+      thresholds:
+        birdsong: 0.85
+    "2": inherit
+```
+
+### Recorder defaults
 
 To change labels without starting or stopping the microphones, use this action. Replace the example list with `sounds: default` to reset. Supply `entry_id` for multiple recorders.
 
