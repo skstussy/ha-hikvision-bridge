@@ -8,7 +8,7 @@ Playback uses the same Home Assistant camera entity as live video. Other viewers
 2. Choose a date and time in your browser's time zone, or use a shortcut to fill the field. Press **Play** or **Go to time**. Editing the field alone does not start a recording.
 3. Watch the player status. Searching, seeking, loading and buffering indicate work in progress. Check for moving video once playback starts.
 4. Use the jump buttons to move through the recording. A 5-second jump at 2× moves 10 seconds. The multiplier changes the jump distance only. A timeline is available when the recorder supplies valid clip boundaries.
-5. **Pause** saves the position reported by your local player. Resume and jumps use the elapsed media time. If the player has no usable clock yet, the last confirmed start is the fallback. Grid tiles show **Playback** while a camera is playing a recording. Choose **Return to live** to stop playback on the camera and reconnect to live video.
+5. **Pause** keeps the decoded picture on screen and saves the position reported by your local player. The card holds the frame in memory while paused. If the player has no decoded picture yet, the card shows a message instead. Resume and jumps use the elapsed media time. If the player has no usable clock yet, the last confirmed start is the fallback. Grid tiles show **Playback** while a camera is playing a recording. Choose **Return to live** to stop playback on the camera and reconnect to live video.
 
 ## Check the recording clock
 

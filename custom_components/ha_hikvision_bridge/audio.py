@@ -18,10 +18,13 @@ def _stream_warning(line: bytes) -> str:
     line = line.lower()
     for tokens, description in (
         ((b"401 unauthorized", b"403 forbidden", b"authentication failed"), "Recorder rejected audio access"),
-        ((b"matches no streams", b"does not contain any stream"), "No audio track found"),
+        ((b"matches no streams", b"does not contain any stream", b"no streams found"), "No audio track found"),
+        ((b"could not find codec parameters", b"unknown decoder", b"unsupported codec"), "Audio codec unavailable"),
+        ((b"method setup failed", b"unsupported transport", b"method describe failed"), "RTSP setup failed"),
+        ((b"non monoton", b"non-monoton", b"invalid dts", b"invalid pts"), "Irregular stream timestamps"),
+        ((b"queue input is backward", b"queue blocking", b"buffer overflow"), "Stream buffer overrun"),
         ((b"timed out", b"connection reset", b"connection refused", b"broken pipe"), "Recorder connection interrupted"),
         ((b"missed ", b"packet loss", b"corrupt", b"bad cseq"), "Missing or damaged stream packets"),
-        ((b"non-monoton", b"invalid dts", b"invalid pts"), "Irregular stream timestamps"),
         ((b"decod", b"invalid data"), "Stream decoder warning"),
     ):
         if any(token in line for token in tokens):
@@ -533,8 +536,14 @@ class HikvisionAudioManager:
             "-nostdin",
             "-rtsp_transport",
             "tcp",
+            # Request audio during RTSP setup. Output-only -vn still allows
+            # FFmpeg to receive and probe unrelated video on every microphone.
+            "-allowed_media_types",
+            "audio",
             "-i",
             stream_url,
+            "-map",
+            "0:a:0",
             "-vn",
             "-ac",
             "1",
@@ -602,6 +611,12 @@ class HikvisionAudioManager:
                         if state.get("sentinel"):
                             self.coordinator.sentinel.capture_gap(cam)
                     queue.put_nowait((generation, epoch, samples, boundary))
+                    if queue.full():
+                        # A buffered stdout.read can complete synchronously
+                        # throughout FFmpeg's startup burst. Give the consumer
+                        # a turn before discarding audio. A blocked consumer
+                        # still uses the bounded oldest-first drop path above.
+                        await asyncio.sleep(0)
             # Only natural EOF drains the bounded queue. An explicit Stop
             # cancels capture and inference immediately.
             state.update(native_stream_status="error", native_stream_error="Audio stream ended")

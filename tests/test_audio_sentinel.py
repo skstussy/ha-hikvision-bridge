@@ -118,6 +118,46 @@ class SentinelTests(unittest.IsolatedAsyncioTestCase):
         self.s.feed("1", [2] * (model.WINDOW - 1))
         self.assertEqual(self.s.pending["1"][2], [2] * model.WINDOW)
 
+    async def test_audio_only_rtsp_request_and_buffered_startup(self):
+        await self.start()
+        args = asyncio.create_subprocess_exec.call_args.args
+        self.assertLess(args.index("-allowed_media_types"), args.index("-i"))
+        self.assertEqual(args[args.index("-allowed_media_types") + 1], "audio")
+        self.assertEqual(args[args.index("-map") + 1], "0:a:0")
+        audio = self.c.audio
+        state = audio.get_state("1")
+        size = audio.get_config("1")["native_chunk_size"]
+        # All twelve reads complete in one event loop turn unless capture yields.
+        audio._native_processes["1"].stdout.feed_data(b"\x02\x00" * (6 * size))
+        await until(lambda: state["native_stream_frames"] >= 12)
+        await asyncio.sleep(0)
+        self.assertEqual(state["native_stream_dropped_chunks"], 0)
+        self.assertEqual(state["sample_count"], 6 * size)
+
+    async def test_blocked_consumer_still_bounds_latency_and_reports_capture_loss(self):
+        await self.start()
+        audio = self.c.audio
+        state = audio.get_state("1")
+        size = audio.get_config("1")["native_chunk_size"]
+        blocked = asyncio.Event()
+        async def slow(*args, **kwargs):
+            await blocked.wait()
+        with patch.object(self.c, "async_ingest_audio_samples", side_effect=slow):
+            audio._native_processes["1"].stdout.feed_data(b"\x01\x00" * (8 * size))
+            await until(lambda: state["native_stream_frames"] >= 16)
+            self.assertEqual(state["native_stream_dropped_chunks"], 7)
+            await asyncio.wait_for(self.s.stop(), 2)
+        self.assertFalse(audio._native_processes)
+
+    async def test_setup_warning_redacts_recorder_details(self):
+        await self.start()
+        audio = self.c.audio
+        stderr = asyncio.StreamReader()
+        stderr.feed_data(b"rtsp://secret@camera method SETUP failed: 461 Unsupported Transport\n")
+        stderr.feed_eof()
+        await audio._consume_ffmpeg_stderr("1", NS(stderr=stderr))
+        self.assertEqual(audio.get_state("1")["native_stream_error"], "RTSP setup failed")
+
     async def test_shared_refresh_preserves_both_binary_edges(self):
         await self.start()
         seen = []

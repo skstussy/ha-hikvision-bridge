@@ -78,7 +78,7 @@ Timings average up to 32 recent evaluations. `queue_ms` measures time in Sentine
 
 Each microphone starts a 975 ms analysis window every 480 ms. After eight evaluations, Sentinel adjusts the interval (`step_ms`) to the processing time and the number of microphones supplying audio. Under load it reduces overlap, up to 975 ms between windows, and restores overlap as load falls. Less overlap can make brief sounds at window boundaries harder to recognise. If skipped windows keep increasing, try fewer microphones and compare another minute.
 
-Check individual microphones separately. A rising `native_stream_dropped_chunks` means the capture queue overflowed before analysis. Sentinel discards partial windows across those gaps. For FFmpeg problems, compare `native_stream_warning_count`, `native_stream_last_warning` and `native_stream_last_warning_at`. These report a category and time without exposing stream URLs. Five seconds of decoded audio without another warning clears a transient warning from the current error field. The last warning remains available for troubleshooting.
+The bridge requests the audio track over RTSP and gives queued audio time to drain during startup. Check individual microphones separately. A rising `native_stream_dropped_chunks` means the capture queue overflowed before analysis. Sentinel discards partial windows across those gaps. For FFmpeg problems, compare `native_stream_warning_count`, `native_stream_last_warning` and `native_stream_last_warning_at`. These report a category and time without exposing stream URLs. Five seconds of decoded audio without another warning clears a transient warning from the current error field. The last warning remains available for troubleshooting.
 
 ## Trigger an automation
 
