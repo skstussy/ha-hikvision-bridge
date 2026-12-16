@@ -9,6 +9,12 @@ Audio Sentinel identifies sounds on selected recorder channels and sends events 
 3. Check the listening count and select a microphone to view its camera. A channel counts as listening when it has completed analysis within the last 15 seconds, even in silence. A detected label appears briefly over the matching live view.
 4. [Set up an automation](#trigger-an-automation) for notifications. Compare the processing counters before adding more cameras.
 
+## Talk from Sentinel
+
+Select a microphone tile to view its camera. Administrators on HTTPS can use **Talk to** on a [compatible camera](entities.md#two-way-audio). Check the name beside the button, hold it until **Mic live** appears, then release to stop. With tap mode, press **End talk** to stop. The transmitting camera shows **Talk live** in the microphone list. Selecting a different camera ends talk.
+
+Talking preserves the selected microphones, thresholds and monitoring state. The bridge keeps analysing camera audio. To reduce feedback from the camera speaker, it ignores the `speech` label on that camera for analysis windows ending during transmission or within two seconds of the last outgoing audio block. Those speech results produce no Sentinel detections, history entries or notifications. This also covers real speech from someone near that camera during that interval. Other enabled labels and other cameras continue normally. The filter cannot remove echoes picked up on a neighbouring camera.
+
 ## Choose sounds
 
 Open **Sentinel → Choose sounds** as an administrator. Search by name and tick the sounds you want. Search only filters the list. **Clear all** lets you start a new selection, and **Restore defaults** selects the original 30. Select at least one label and press **Save sounds**. Cancel discards edits.

@@ -128,14 +128,25 @@ class HikvisionMotionTodaySensor(BaseCameraEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         summary = self._summary()
+        alarms = self.coordinator.data["alarm_states"]
+        camera = self.coordinator.observed_camera(self._cam_id)
+        if not alarms.get("stream_connected"):
+            report = "disconnected"
+        elif not camera or camera.get("identity_uncertain"):
+            report = "unverified"
+        elif camera.get("online") is False:
+            report = "offline"
+        elif f"motion_{self._cam_id}" not in alarms:
+            report = "awaiting_report"
+        else:
+            report = "reported"
         return {
             "entry_id": self.coordinator.entry.entry_id,
             "channel": self._cam_id,
             "bridge_role": "motion_today",
             **summary,
-            "monitoring": bool(
-                summary.get("monitoring") and self.coordinator.data["alarm_states"].get("stream_connected")
-            ),
+            "motion_report_status": report,
+            "monitoring": bool(summary.get("monitoring") and alarms.get("stream_connected")),
         }
 
 

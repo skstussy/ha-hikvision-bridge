@@ -20,6 +20,8 @@ SOUNDS_OPTION = "audio_sentinel_sounds"
 PROFILES_OPTION = "audio_sentinel_profiles"
 FRESH_SECONDS = 15
 SAMPLE_RATE = 16000
+# Cover the final analysis window and a short delay through the camera speaker.
+TALK_TAIL_SECONDS = 2
 
 
 def _timed_classify(model, window):
@@ -56,6 +58,15 @@ class AudioSentinel:
         self._timings = deque(maxlen=32)
         self._averages = {}
         self._hop = HOP
+        self._speech_until = {}
+
+    def note_talk(self, cam, revision):
+        """Timestamp actual outgoing audio, independent of microphone ownership."""
+        self._speech_until[cam] = (revision, time.monotonic() + TALK_TAIL_SECONDS)
+
+    def _guard_speech(self, cam, revision):
+        target, deadline = self._speech_until.get(cam, (None, 0))
+        return target == revision and time.monotonic() < deadline
 
     @property
     def enabled(self):
@@ -296,6 +307,7 @@ class AudioSentinel:
                     continue
                 cam = next(iter(self.pending))
                 session, generation, window, queued = self.pending.pop(cam)
+                guard_speech = session.pop("pending_talk", False)
                 if generation != session["state"]["generation"] or not self._current(cam, session):
                     continue
                 submitted = time.perf_counter()
@@ -305,6 +317,9 @@ class AudioSentinel:
                 resumed = time.perf_counter()
                 if generation == session["state"]["generation"] and self._current(cam, session):
                     self._record_timing(queued, submitted, started, finished, resumed)
+                    if guard_speech and "speech" in scores:
+                        # Never change the shared model result or mask other classes.
+                        scores = {key: value for key, value in scores.items() if key != "speech"}
                     self._publish(cam, session, scores)
             except TimeoutError:
                 continue
@@ -369,6 +384,9 @@ class AudioSentinel:
             self.windows += 1
             if cam in self.pending:
                 self.dropped += 1
+            # Snapshot the guard with the window, even when inference finishes
+            # after talk has stopped or the queued window gets replaced.
+            session["pending_talk"] = self._guard_speech(cam, session["revision"])
             self.pending[cam] = session, session["generation"], buf[:WINDOW], time.perf_counter()
             del buf[:self._hop]
             session["overlap"] = overlap
@@ -453,7 +471,9 @@ class AudioSentinel:
         available = [str(cam["id"]) for cam in self.c.data.get("cameras", [])]
         channels = available if self.channels is None else sorted(self.channels)
         listening = self.listening()
+        talk = getattr(self.c, "talk_session", None)
         return {
+            "talkback_channel": talk.channel if talk and talk.transmitting else None,
             "sentinel_enabled": self.enabled,
             "sentinel_status": "cleanup_failed" if self._cleanup_failed else self.status,
             "sentinel_cleanup_pending": sorted(self._closing),

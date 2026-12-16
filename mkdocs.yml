@@ -27,6 +27,8 @@ nav:
       - Troubleshooting: troubleshooting.md
       - Architecture: architecture.md
   - Releases:
+      - Bridge 1.2.0b14: release-notes-1.2.0b14.md
+      - Bridge 1.2.0b13: release-notes-1.2.0b13.md
       - Bridge 1.2.0b12: release-notes-1.2.0b12.md
       - Bridge 1.2.0b11: release-notes-1.2.0b11.md
       - Bridge 1.2.0b10: release-notes-1.2.0b10.md

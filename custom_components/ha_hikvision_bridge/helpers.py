@@ -276,6 +276,11 @@ def parse_input_proxy_channels(xml_obj: ET.Element | None) -> list[dict[str, Any
                 "manufacturer": safe_find_text(channel, "manufacturer") or "Hikvision",
                 "ip_address": _camera_address(channel),
                 "manage_port": safe_find_text(channel, "managePort") or safe_find_text(channel, "portNo"),
+                # This proxy ID signals support. It is not the ISAPI speaker route.
+                "talk_proxy": any(
+                    0 < len(value := (e.text or "").strip()) <= 10 and value.isdecimal() and int(value) > 0
+                    for e in _iter_elements_by_local_name(channel, "twoWayAudioChannelID")
+                ),
             }
         )
     return channels

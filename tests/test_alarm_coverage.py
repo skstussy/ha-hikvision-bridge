@@ -30,6 +30,32 @@ class AlarmCoverageTests(unittest.IsolatedAsyncioTestCase):
         await c.async_request_refresh()
         self.stream = t.binary.HikvisionNVRAlarmStreamBinary(c, c.entry, "TEST")
 
+    async def test_motion_history_is_independent_of_current_connection(self):
+        c = self.c
+        binary = t.binary.HikvisionCameraMotionBinary(c, "TEST", 1)
+        today = t.sensor.HikvisionMotionTodaySensor(c, "TEST", 1)
+        c.motion_history = MagicMock()
+        c.motion_history.summaries = {"1": {"motion_days": [{"count": 9}], "monitoring": True}}
+        def status():
+            return today.extra_state_attributes["motion_report_status"]
+
+        self.assertEqual(status(), "disconnected")
+        c._alarm_states["stream_connected"] = True
+        self.assertFalse(binary.available)
+        self.assertEqual(status(), "awaiting_report")
+        self.assertEqual(today.native_value, 9)
+        c.observed_camera("1")["online"] = False
+        self.assertEqual(status(), "offline")
+        c.observed_camera("1")["online"] = True
+        t.alarm.apply_alert(c, ET.fromstring(message("VMD", "inactive")))
+        self.assertTrue(binary.available)
+        self.assertFalse(binary.is_on)
+        self.assertEqual(status(), "reported")
+        c._alarm_states.clear()
+        c._alarm_states["stream_connected"] = True
+        self.assertEqual(status(), "awaiting_report")
+        self.assertFalse(binary.available)
+
     async def test_channel_zero_is_opt_in_and_never_a_physical_camera(self):
         fixture = t.IntegrationTests()
         await fixture.asyncSetUp()

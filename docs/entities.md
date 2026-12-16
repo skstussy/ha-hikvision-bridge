@@ -11,11 +11,26 @@ Use **Developer Tools → States** to inspect an entity. Names vary by installat
 | `identity_revision` | An opaque reference for detecting a changed camera when restoring a PTZ position. |
 | `stream_id`, `stream_profile`, `available_stream_profiles` | The current stream and available choices. The channel number and stream ID have different meanings. |
 | `ptz_supported`, `ptz_unsupported_reason` | Whether the bridge can issue PTZ commands and any reported limitation. |
+| `talkback_supported`, `talkback_codec` | Whether the recorder advertises a unique supported speaker route for this camera and which G.711 codec it uses. |
 | `playback_supported`, `playback_active`, `playback_error` | Recording support, source selection and playback errors. |
 
 An idle camera can be healthy. A restored unavailable entity can still appear in the registry after a failed setup. Confirm a current channel attribute and then open live video.
 
+## Two-way audio
+
+Open a single live camera as a Home Assistant administrator over HTTPS. Hold the microphone button, grant browser permission if prompted and wait for **Mic live**. Release to stop. If you released the button while granting permission, press it again. Camera sound on this card mutes during talk by default. Audio Sentinel works independently.
+
+The bridge checks the recorder's proxy channels and [ISAPI two-way audio inventory](https://raw.githubusercontent.com/loozhengyuan/hikvision-sdk/master/resources/isapi.pdf#page=123). It requires an explicit video input mapping with G.711 μ-law or A-law. A recorder speaker, a microphone on a video stream or a camera model name alone cannot establish that mapping. If the microphone button is missing, check the camera attributes above and the card's **Show two-way audio** setting.
+
+The bridge checks the mapping and whether the route is idle again when you start. One administrator can talk per recorder for up to 60 seconds. The browser sends mono audio through the Home Assistant connection. The bridge forwards it using the recorder connection's existing HTTP or HTTPS settings. Use HTTPS with certificate verification for an authenticated, encrypted recorder connection. The bridge does not save a recording of your voice. Test at the camera to confirm speaker output, as discovery only confirms advertised capabilities.
+
 ## Set up motion notifications
+
+For a motion automation, choose the camera's **Motion Alarm** binary sensor. Set **To** to **Detected** (`on`) and leave **From** blank so the first report after a reconnect can trigger it. **Motion today** is a separate numeric sensor for counting detections.
+
+**Why can Motion Alarm be unavailable while the camera is online?** The bridge waits for a motion start or stop for that channel on the current event stream. A restart or reconnect discards the live state. An offline camera also needs a new report when it returns. The daily count and last detection survive a reconnect, so an earlier detection can appear alongside **Awaiting first report**. Heartbeats and other cameras' events do not confirm that this camera is clear.
+
+Inspect `motion_report_status` on **Motion today**. `awaiting_report` means the stream is connected and no current state has been received. `reported` confirms the bridge has a state. `disconnected`, `offline` and `unverified` distinguish a lost event stream, an offline camera and uncertain camera identity. If motion in view still leaves the sensor waiting, check the recorder's motion log and **Notify Surveillance Center** linkage for that channel.
 
 The bridge opens a connection from Home Assistant to the recorder’s [ISAPI event stream](https://enpinfo.hikvision.com/unzip/20210507165058_24612_doc/pdf.pdf#page=15). You do not need to point the recorder’s Alarm Host at port 8123, configure a webhook or change Home Assistant’s HTTPS settings for this connection.
 
@@ -62,7 +77,7 @@ The **Motion today** sensor (`bridge_role: motion_today`) exposes the count as i
 
 ## Why alarms can show incomplete coverage
 
-The **Alarm Stream Connected** binary sensor reports whether the recorder event connection is open. A connection can be healthy before any alarm messages arrive. Each camera alarm, disk alarm and physical input needs its own report on the current connection. The card shows **Awaiting alarm reports** until a state is known, then the number reported. Older cards call this **Incomplete coverage**. An active report can still appear alongside unknown states.
+The **Alarm Stream Connected** binary sensor reports whether the recorder event connection is open. A connection can be healthy before any alarm messages arrive. Each camera alarm, disk alarm and physical input needs its own report on the current connection. The card shows **Awaiting alarm reports** until a state is known, then counts active and unknown states separately. Older cards call this **Incomplete coverage**. An active report can still appear alongside unknown states.
 
 | Attribute | Interpretation |
 | --- | --- |

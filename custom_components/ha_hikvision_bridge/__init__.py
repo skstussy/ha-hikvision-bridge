@@ -53,6 +53,7 @@ from .helpers import get_dvr_serial, safe_find_text
 from .audio_model import DEFAULT_SOUNDS, SOUNDS
 from .sentinel import CHANNELS_OPTION, PROFILES_OPTION, SOUNDS_OPTION, OPTION as SENTINEL_OPTION
 from .websocket import (
+    async_handle_talk,
     async_handle_dashboard,
     async_handle_diagnostics,
     async_handle_get_debug_events,
@@ -98,6 +99,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async_register_command(hass, async_handle_get_debug_events)
     async_register_command(hass, async_handle_motion_history)
     async_register_command(hass, async_handle_dashboard)
+    async_register_command(hass, async_handle_talk)
     async_register_command(hass, async_handle_diagnostics)
     async_register_command(hass, async_handle_sentinel_history)
     async_register_command(hass, async_handle_get_isapi_catalog)

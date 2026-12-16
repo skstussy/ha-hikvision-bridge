@@ -46,6 +46,7 @@ from .const import (
 )
 from .debug import HikvisionDebugManager, sanitize_debug
 from .digest import DigestAuth, RequestCounter
+from . import talk
 from .helpers import (
     async_finish_cleanup,
     build_rtsp_direct_url,
@@ -181,6 +182,7 @@ def _inject_rtsp_playback_window(
 
 class HikvisionCoordinator(DataUpdateCoordinator):
     entry_state = "ready"
+    talk_session = None
     recorder_device_id: str | None = None
     expected_serial: str | None = None
     recorder_mismatch = False
@@ -1555,6 +1557,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             if channel.get("id") is not None and str(channel["id"]) != "0"
         }
 
+        await talk.discover(self, cameras_by_id)
         for cam_id, streams_for_camera in streams_by_camera.items():
             cameras_by_id.setdefault(
                 str(cam_id),
@@ -1996,6 +1999,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                 await task
 
     async def async_stop_alarm_stream(self) -> None:
+        if self.talk_session:
+            await self.talk_session.close()
         sentinel = getattr(self, "sentinel", None)
         if sentinel and self.entry_state != "ready":
             async with sentinel.lock:

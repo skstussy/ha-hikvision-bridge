@@ -202,6 +202,8 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
             "main_stream_id": self._profile_stream_id(profiles.get("main")),
             "sub_stream_id": self._profile_stream_id(profiles.get("sub")),
             "ptz_supported": cam.get("ptz_supported"),
+            "talkback_supported": bool(cam.get("talk_route") and not cam.get("identity_uncertain")),
+            "talkback_codec": cam["talk_route"][1] if cam.get("talk_route") else None,
             "ptz_proxy_supported": cam.get("ptz_proxy_supported"),
             "ptz_control_method": cam.get("ptz_control_method"),
             "ptz_capability_mode": cam.get("ptz_capability_mode"),

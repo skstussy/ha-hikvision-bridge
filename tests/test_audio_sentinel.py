@@ -51,6 +51,39 @@ class SentinelTests(unittest.IsolatedAsyncioTestCase):
                 self.c.audio._native_processes[cam].stdout.feed_data(b"\x02\x00"*min(1600,samples-n))
             await asyncio.sleep(0.005)
 
+    async def test_intercom_only_filters_speech_on_the_talking_camera(self):
+        await self.s.select_channels(["1", "4"])
+        await self.start(2)
+        owners = {cam: self.c.audio.native_owner(cam) for cam in ("1", "4")}
+        self.classifier.classify.return_value = {"speech": 0.95, "birdsong": 0.9}
+        self.c.sentinel_history = Mock()
+        self.s.note_talk("1", "rev1")
+        await self.send(["1", "4"])
+        await until(lambda: len(self.s.listening()) == 2)
+        detected = {(a.args[1]["channel"], a.args[1]["label"]) for a in self.c.hass.bus.async_fire.call_args_list}
+        self.assertEqual(detected, {("1", "birdsong"), ("4", "speech"), ("4", "birdsong")})
+        self.assertEqual(self.c.sentinel_history.record.call_count, 3)
+        self.assertEqual(self.c.audio.get_state("1")["classifier_label"], "birdsong")
+        self.assertEqual(owners, {cam: self.c.audio.native_owner(cam) for cam in owners})
+        self.assertFalse(self.s._guard_speech("1", "replacement"))
+        self.assertEqual(self.s.dropped, 0)
+
+    async def test_delayed_intercom_window_and_speech_recovery(self):
+        await self.s.select_channels(["1"])
+        await self.start(1)
+        self.classifier.classify.return_value = {"speech": 0.91}
+        self.s.note_talk("1", "rev1")
+        self.s.feed("1", [0]*model.WINDOW)
+        # Expire before the worker starts. Only the queued window is protected.
+        self.s._speech_until["1"] = ("rev1", 0)
+        await until(lambda: self.s.analysed == 1)
+        self.c.hass.bus.async_fire.assert_not_called()
+        self.assertFalse(self.c.audio.get_state("1")["classifier_current"])
+        self.s.feed("1", [0]*self.s._hop)
+        await until(lambda: self.s.analysed == 2)
+        self.assertEqual(self.s.last["label"], "speech")
+        self.c.hass.bus.async_fire.assert_called_once()
+
     async def test_eight_quiet_inputs_publish_once_per_camera(self):
         await self.start()
         cams = list(self.s.sessions)

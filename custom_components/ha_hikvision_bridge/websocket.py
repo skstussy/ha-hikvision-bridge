@@ -5,7 +5,7 @@ from datetime import datetime
 import time
 
 import voluptuous as vol
-from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components.websocket_api import (
     async_response,
     require_admin,
@@ -17,6 +17,7 @@ from homeassistant.exceptions import Unauthorized
 from .const import DOMAIN
 from .helpers import safe_find_text
 from .isapi_probe import async_run_probe, build_catalog_snapshot
+from .talk import TalkSession
 
 
 def _iter_coordinators(hass: HomeAssistant, entry_id: str | None = None) -> list:
@@ -169,6 +170,52 @@ async def async_handle_diagnostics(hass, connection, msg):
         connection.send_error(msg["id"], "not_found", "Camera changed")
         return
     connection.send_result(msg["id"], result)
+
+@websocket_command({
+    vol.Required("type"): f"{DOMAIN}/talk",
+    vol.Required("entity_id"): str,
+    vol.Required("revision"): str,
+    vol.Required("session"): vol.All(str, vol.Length(min=16, max=64)),
+    vol.Required("action"): vol.In(("start", "audio", "stop")),
+    vol.Optional("audio"): vol.All(str, vol.Length(max=1368)),
+})
+@require_admin
+@async_response
+async def async_handle_talk(hass, connection, msg):
+    """No caller-supplied recorder, audio route or URL. Do not log microphone data."""
+    identifier, action = msg["entity_id"], msg["action"]
+    if not connection.user or not connection.user.permissions.check_entity(identifier, POLICY_CONTROL):
+        raise Unauthorized
+    target = _dashboard_camera(hass, connection, identifier)
+    if not target or not target[2] or target[2] != msg["revision"]:
+        connection.send_error(msg["id"], "not_found", "Camera unavailable or changed")
+        return
+    coordinator, _, revision = target
+    entity = coordinator.entities[identifier]
+    session = coordinator.talk_session
+    if action == "start" and not session:
+        session = TalkSession(coordinator, entity, connection, msg["session"], revision)
+        coordinator.talk_session = session
+    elif (action == "start" or not session or session.owner is not connection or session.entity is not entity
+          or session.token != msg["session"] or session.revision != revision):
+        connection.send_error(msg["id"], "unavailable", "Talk channel busy or closed")
+        return
+    try:
+        if action == "start":
+            await session.start()
+        elif action == "audio":
+            await session.send(msg.get("audio", ""))
+        else:
+            await session.close()
+    except asyncio.CancelledError:
+        await session.close()
+        raise
+    except Exception:
+        await session.close()
+        connection.send_error(msg["id"], "unavailable", "Intercom unavailable")
+        return
+    connection.send_result(msg["id"], {"codec": session.route[1]} if action == "start" else {})
+
 
 def _collect_debug_events(
     hass: HomeAssistant, entry_id: str | None, camera_id: str | None, limit: int
