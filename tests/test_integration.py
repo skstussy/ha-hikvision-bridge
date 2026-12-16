@@ -283,6 +283,19 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.c.async_request_refresh()
         self.assertTrue(online.available and self.entity.available)
 
+    async def test_unsupported_hdd_capabilities_do_not_block_camera_refresh(self):
+        path = "/ISAPI/ContentMgmt/Storage/hdd/capabilities"
+        self.responses[path] = m.HikvisionEndpointError(method="GET", path=path, status=403)
+        await self.c.async_request_refresh()
+        self.assertFalse(self.c.data["nvr"]["storage_hdd_caps_supported"])
+        self.assertTrue(self.entity.extra_state_attributes["playback_supported"])
+        self.responses["/ISAPI/ContentMgmt/Storage"] = "<empty/>"
+        await self.c.async_request_refresh()
+        self.assertEqual(self.c.get_camera("1")["stream_id"], "102")
+        self.assertTrue(self.entity.available)
+        self.assertFalse(self.entity.extra_state_attributes["playback_supported"])
+        self.assertEqual(self.c.data["storage"]["storage_health"], "unknown")
+
     async def test_live_disk_overrides_capabilities(self):
         storage = self.c.data["storage"]
         self.assertEqual((storage["total_capacity_mb"], storage["failed_disks"]), (1000, 0))

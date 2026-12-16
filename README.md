@@ -8,7 +8,7 @@ Connect a Hikvision NVR or DVR to Home Assistant. Watch live cameras, search rec
 
 [Installation](docs/installation.md) · [Dashboard card](https://github.com/skstussy/ha-hikvision-bridge-card) · [Actions](docs/services.md) · [Troubleshooting](docs/troubleshooting.md) · [Releases](https://github.com/skstussy/ha-hikvision-bridge/releases)
 
-**Testing the prerelease?** Install [Bridge 1.2.0b17](docs/release-notes-1.2.0b17.md) first, restart Home Assistant, then update to [Card 1.7.0b20](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b20).
+**Stable release** · Pair [Bridge 1.2.0](docs/release-notes-1.2.0.md) with [Card 1.7.0](https://github.com/skstussy/ha-hikvision-bridge-card/releases). See the [fullscreen HD guide](docs/streaming.md#automatic-fullscreen-hd) to enable a separate main stream for each viewer.
 
 Open **Alarms → Motion today** to compare camera counts, review the [30-day history](docs/entities.md#review-the-last-30-days) and jump to recordings. For a single-stream grid on supported recorders, see [Channel Zero](docs/streaming.md#channel-zero-grid).
 
@@ -29,7 +29,7 @@ entity: camera.front_yard
 camera_view: live
 ```
 
-**Upgrading?** Back up Home Assistant. Update the integration first, restart, then update the card and hard-refresh the dashboard. Keep the existing recorder entry, resource and YAML. See the [draft 1.2.0 upgrade notes](docs/release-notes-1.2.0.md) for older clients, recorder identity checks and rollback.
+**Upgrading?** Back up Home Assistant. Update the integration first, restart, then update the card and hard-refresh the dashboard. Keep the existing recorder entry, resource and YAML. See the [1.2.0 upgrade notes](docs/release-notes-1.2.0.md) for older clients, recorder identity checks and rollback.
 
 ## What you can do
 
