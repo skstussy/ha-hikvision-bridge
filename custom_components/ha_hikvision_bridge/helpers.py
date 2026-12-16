@@ -570,7 +570,7 @@ def merge_storage_sources(*sources: dict[str, Any] | None) -> dict[str, Any]:
     return merged
 
 
-def register_discovery(coordinator, entry, async_add_entities, build):
+def register_discovery(coordinator, entry, async_add_entities, build, *, speakers=False):
     """Add each stable platform ID once, including channels first seen on later polls."""
 
     known = set()
@@ -588,7 +588,7 @@ def register_discovery(coordinator, entry, async_add_entities, build):
             return
         data = coordinator.data
         signature = (
-            tuple(c["id"] for c in data.get("cameras", [])),
+            tuple(c["id"] for c in data.get("cameras", []) if not speakers or c.get("talk_route")),
             tuple(d["id"] for d in data.get("storage", {}).get("hdds", [])),
             tuple(i["id"] for i in data.get("alarm_inputs", [])),
         )

@@ -8,11 +8,13 @@ Connect a Hikvision NVR or DVR to Home Assistant. Watch live cameras, search rec
 
 [Installation](docs/installation.md) · [Dashboard card](https://github.com/skstussy/ha-hikvision-bridge-card) · [Actions](docs/services.md) · [Troubleshooting](docs/troubleshooting.md) · [Releases](https://github.com/skstussy/ha-hikvision-bridge/releases)
 
-**Testing the prerelease?** Install [Bridge 1.2.0b14](docs/release-notes-1.2.0b14.md) first, restart Home Assistant, then update to [Card 1.7.0b17](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b17).
+**Testing the prerelease?** Install [Bridge 1.2.0b15](docs/release-notes-1.2.0b15.md) first, restart Home Assistant, then update to [Card 1.7.0b18](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b18).
 
 Open **Alarms → Motion today** to compare camera counts, review the [30-day history](docs/entities.md#review-the-last-30-days) and jump to recordings. For a single-stream grid on supported recorders, see [Channel Zero](docs/streaming.md#channel-zero-grid).
 
 **Two-way audio.** The bridge and card support [push-to-talk](docs/entities.md#two-way-audio) on cameras with a compatible recorder audio route. Both components need this update.
+
+**Camera speakers.** Each compatible camera can also appear as a [Home Assistant speaker](docs/entities.md#camera-speakers). Use it in automations for announcements and local sound clips, or open **More → Camera speakers** in the updated card. Live Talk takes priority over queued announcements.
 
 ## Start with one camera
 

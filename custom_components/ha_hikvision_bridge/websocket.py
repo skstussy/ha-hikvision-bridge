@@ -192,6 +192,15 @@ async def async_handle_talk(hass, connection, msg):
         return
     coordinator, _, revision = target
     entity = coordinator.entities[identifier]
+    queue = getattr(coordinator, "speaker_queue", None)
+    if action == "start" and queue and queue.current:
+        if entity._playback_active or not coordinator.media_camera(entity._cam_id).get("talk_route"):
+            connection.send_error(msg["id"], "unavailable", "Intercom unavailable")
+            return
+        await queue.interrupt()
+        if coordinator.entities.get(identifier) is not entity:
+            connection.send_error(msg["id"], "not_found", "Camera unavailable or changed")
+            return
     session = coordinator.talk_session
     if action == "start" and not session:
         session = TalkSession(coordinator, entity, connection, msg["session"], revision)

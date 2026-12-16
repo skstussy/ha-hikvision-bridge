@@ -150,11 +150,14 @@ class TalkSession:
             c._refresh_digest_from_header(challenge[1].decode("latin-1"))
 
     async def send(self, data):
+        await self.send_audio(base64.b64decode(data, validate=True))
+
+    async def send_audio(self, audio: bytes):
+        """Use the same route checks and Sentinel guard for speech and clips."""
         async with self.lock:
             self.check()
             if not self.writer or self.reader.at_eof() or self.writer.is_closing():
                 raise ValueError("Intercom closed")
-            audio = base64.b64decode(data, validate=True)
             if len(audio) != 1024:
                 raise ValueError("Invalid audio block")
             self.c.sentinel.note_talk(self.channel, self.revision)
@@ -183,6 +186,8 @@ class TalkSession:
             finally:
                 if self.c.talk_session is self:
                     self.c.talk_session = None
+                    if queue := getattr(self.c, "speaker_queue", None):
+                        queue.kick()
                     if self.transmitting:
                         self.transmitting = False
                         self.c.async_update_listeners()

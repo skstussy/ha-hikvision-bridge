@@ -17,6 +17,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -r requirements-test.txt
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python -m pip install ruff==0.14.8
       - run: python -m ruff check custom_components tests review_checks.py followup_checks.py consolidated_checks.py review_59_checks.py review_67_checks.py review_73_checks.py review_85_checks.py review_98_checks.py review_113_checks.py
       - run: python -m unittest discover -s tests -v
@@ -35,7 +36,7 @@ jobs:
     needs: unit
     if: >-
       github.event_name == 'push' && github.repository == 'skstussy/ha-hikvision-bridge' &&
-      github.ref == 'refs/heads/main' && github.event.before == '31c3244a40c9a3484f2352411d78dbd18146f21c'
+      github.ref == 'refs/heads/main' && github.event.before == '315d74a1edd6cea58cc639147e3bcfc4c366d7f3'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -43,10 +44,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Publish 1.2.0b14 from the tested commit
+      - name: Publish 1.2.0b15 from the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create 1.2.0b14 --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title 'HA Hikvision Bridge 1.2.0b14' \
-            --notes-file docs/release-notes-1.2.0b14.md
+          gh release create 1.2.0b15 --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'HA Hikvision Bridge 1.2.0b15' \
+            --notes-file docs/release-notes-1.2.0b15.md

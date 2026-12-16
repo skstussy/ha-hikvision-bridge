@@ -183,6 +183,7 @@ def _inject_rtsp_playback_window(
 class HikvisionCoordinator(DataUpdateCoordinator):
     entry_state = "ready"
     talk_session = None
+    speaker_queue = None
     recorder_device_id: str | None = None
     expected_serial: str | None = None
     recorder_mismatch = False
@@ -1999,6 +2000,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                 await task
 
     async def async_stop_alarm_stream(self) -> None:
+        if self.speaker_queue:
+            await self.speaker_queue.stop()
         if self.talk_session:
             await self.talk_session.close()
         sentinel = getattr(self, "sentinel", None)

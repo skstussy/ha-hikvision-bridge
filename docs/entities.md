@@ -24,6 +24,65 @@ The bridge checks the recorder's proxy channels and [ISAPI two-way audio invento
 
 The bridge checks the mapping and whether the route is idle again when you start. One administrator can talk per recorder for up to 60 seconds. The browser sends mono audio through the Home Assistant connection. The bridge forwards it using the recorder connection's existing HTTP or HTTPS settings. Use HTTPS with certificate verification for an authenticated, encrypted recorder connection. The bridge does not save a recording of your voice. Test at the camera to confirm speaker output, as discovery only confirms advertised capabilities.
 
+## Camera speakers
+
+Each camera with a verified two-way audio route gets a **Speaker** media player on the same device. Check the actual entity ID under **Settings → Devices & services → Entities**. The examples below use placeholder IDs. Camera microphones, the recorder's own audio output and Channel Zero do not qualify as speakers. A speaker becomes unavailable if the bridge loses its route or cannot verify the camera.
+
+These are [Home Assistant media players](https://www.home-assistant.io/integrations/media_player/). Users with permission to control these entities can play announcements through the physical speakers. Check who can access them. Live microphone Talk still requires an administrator. The bridge does not publish a Cast, AirPlay or Bluetooth device.
+
+### First test
+
+1. Choose a camera where a short sound will be appropriate. Start with a low announcement volume.
+2. Open **More → Camera speakers** in the full card. Press **Test** on that camera only. This plays a short chime without using TTS or your microphone. Check the sound at the camera.
+3. Select one or more speakers, choose a TTS engine, enter a short message and press **Announce**. The selected provider processes the text. Use a local provider such as Piper to keep speech generation local.
+4. **Stop** interrupts the announcement and clears pending messages for that speaker. It leaves live Talk and listening settings alone.
+
+### Automations
+
+For [text to speech](https://www.home-assistant.io/integrations/tts/), target your TTS engine and put the speakers under `media_player_entity_id`. The card and browser can be closed.
+
+```yaml
+action: tts.speak
+target:
+  entity_id: tts.piper
+data:
+  media_player_entity_id:
+    - media_player.main_gate_speaker
+    - media_player.garage_speaker
+  message: "Your delivery has arrived."
+  cache: false
+```
+
+For a reusable group across dashboards and automations, create a [media player group](https://www.home-assistant.io/integrations/group/) in HA. You can also use YAML. Merge the following entry with any existing `media_player` configuration. Use the resulting group entity as the speaker target. Card presets are browser-local shortcuts.
+
+```yaml
+media_player:
+  - platform: group
+    name: Outside speakers
+    entities:
+      - media_player.main_gate_speaker
+      - media_player.garage_speaker
+```
+
+To play a local chime, upload it to **Media → My media**, then use its media source ID.
+
+```yaml
+action: media_player.play_media
+target:
+  entity_id: media_player.main_gate_speaker
+data:
+  media_content_id: media-source://media_source/local/chime.wav
+  media_content_type: music
+```
+
+### Playback limits
+
+- Use short WAV, MP3, Ogg or FLAC clips up to 45 seconds and 8 MiB. HA needs FFmpeg on its executable path. The bridge converts audio to 8 kHz mono G.711. Direct HTTP links and arbitrary filesystem paths are rejected.
+- The announcement volume is a software level, initially 50% after startup. It leaves the camera hardware volume, browser speaker volume and intercom gain unchanged.
+- Each recorder plays one announcement at a time, in arrival order. Up to 16 more requests can wait. A job expires after three minutes in the queue. Live Talk cuts off the current announcement. Waiting jobs continue when Talk finishes. A camera playing a recording cannot accept an announcement.
+- The player shows preparation and playback. Its attributes include `queued`, `talk_active` and `announcement_error`. Acceptance of an action means the request was queued. Confirm playback at the camera during setup.
+- Sentinel suppresses speech alerts on the transmitting camera during playback and for two seconds after the last packet. This can suppress nearby speech too. Other sound categories and other cameras remain active, so a chime can still trigger a sound automation.
+
 ## Set up motion notifications
 
 For a motion automation, choose the camera's **Motion Alarm** binary sensor. Set **To** to **Detected** (`on`) and leave **From** blank so the first report after a reconnect can trigger it. **Motion today** is a separate numeric sensor for counting detections.

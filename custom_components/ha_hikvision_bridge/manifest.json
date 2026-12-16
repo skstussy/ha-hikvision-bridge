@@ -1,16 +1,15 @@
 {
   "domain": "ha_hikvision_bridge",
   "name": "HA Hikvision Bridge",
-  "version": "1.2.0b14",
+  "version": "1.2.0b15",
   "config_flow": true,
   "iot_class": "local_polling",
   "requirements": ["numpy>=1.26.0,<3"],
   "codeowners": [
     "@skstussy"
   ],
-  "dependencies": [
-    "stream"
-  ],
+  "dependencies": ["media_source", "stream"],
+  "after_dependencies": ["tts"],
   "documentation": "https://github.com/skstussy/ha-hikvision-bridge",
   "issue_tracker": "https://github.com/skstussy/ha-hikvision-bridge/issues"
 }

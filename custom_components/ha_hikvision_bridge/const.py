@@ -25,7 +25,7 @@ DEFAULT_DEBUG_CATEGORIES = (
     "video_ai",
 )
 
-PLATFORMS = ["sensor", "binary_sensor", "camera"]
+PLATFORMS = ["sensor", "binary_sensor", "camera", "media_player"]
 SERVICE_PTZ = "ptz"
 SERVICE_GOTO_PRESET = "goto_preset"
 SERVICE_FOCUS = "focus"

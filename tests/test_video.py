@@ -77,7 +77,15 @@ def load_video_modules(names=("video", "coordinator", "sensor")):
         CoordinatorEntity=CoordinatorEntity,
     )
     module("homeassistant.helpers.device_registry", DeviceInfo=dict)
-    module("homeassistant.components")
+    module("homeassistant.components", media_source=Mock(), tts=Mock())
+    module(
+        "homeassistant.components.media_player",
+        MediaPlayerDeviceClass=SimpleNamespace(SPEAKER="speaker"),
+        MediaPlayerEntity=type("MediaPlayerEntity", (), {}),
+        MediaPlayerState=SimpleNamespace(PLAYING="playing", BUFFERING="buffering", IDLE="idle"),
+        MediaPlayerEntityFeature=SimpleNamespace(PLAY_MEDIA=1, STOP=2, VOLUME_SET=4,
+                                                 BROWSE_MEDIA=8, MEDIA_ANNOUNCE=16),
+    )
     module("homeassistant.components.sensor", SensorEntity=type("SensorEntity", (), {}))
     module(
         "homeassistant.components.binary_sensor",

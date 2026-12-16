@@ -205,6 +205,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 _remove_entry(hass, entry, coordinator)
         raise
     coordinator.entry_state = "ready"
+    if getattr(coordinator, "speaker_queue", None):
+        # The camera and speaker platforms can finish loading in either order.
+        coordinator.async_update_listeners()
     if getattr(entry, "options", {}).get(SENTINEL_OPTION) is True:
         coordinator.sentinel.start()
     return True
