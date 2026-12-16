@@ -9,7 +9,7 @@ from pathlib import Path
 import struct
 import subprocess
 
-from .talk import TalkSession
+from .talk import TalkError, TalkSession
 
 RATE = 8000
 FFMPEG = "ffmpeg"
@@ -163,12 +163,13 @@ class SpeakerQueue:
                 pcm = await speaker.load(job.media_id)
             failure = "Speaker unavailable or selection changed"
             self._check(job)
-            failure = "Speaker unavailable or busy"
+            failure = "Could not connect to the camera speaker"
             if self.c.talk_session:
-                raise ValueError("Intercom busy")
+                raise TalkError("talk_busy")
             session = TalkSession(self.c, job.camera, self, None, job.revision)
             self.c.talk_session = session
             await session.start()
+            failure = "Speaker audio interrupted"
             loop = asyncio.get_running_loop()
             deadline = loop.time()
             for offset in range(0, len(pcm), BLOCK * 2):
@@ -179,6 +180,8 @@ class SpeakerQueue:
                 # Avoid sending a burst if the event loop or recorder stalled.
                 deadline = max(deadline + BLOCK / RATE, loop.time())
                 await asyncio.sleep(deadline - loop.time())
+        except TalkError as err:
+            speaker.error = str(err)
         except Exception:
             # Don't put user messages, signed media identifiers or recorder replies in state/logs.
             speaker.error = failure

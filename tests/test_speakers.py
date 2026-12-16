@@ -146,7 +146,7 @@ class SpeakerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.c.talk_session)
 
     async def test_group_sequential_and_stop_only_target(self):
-        self.c.data["cameras"].append({**self.c.get_camera("1"), "id": "2", "talk_route": ("1002", "g.711ulaw")})
+        self.c.data["cameras"].append({**self.c.get_camera("1"), "id": "2", "talk_route": ("1002", "g.711ulaw", "1002")})
         cam = self.c.entities["camera.other"] = t.camera.HikvisionCameraEntity(self.c, "TEST", "2")
         other = self.speaker(cam)
         other.load = AsyncMock(return_value=bytes(2048))
@@ -171,6 +171,23 @@ class SpeakerTests(unittest.IsolatedAsyncioTestCase):
         await self.send("stop")
         await wait_for(lambda: self.s.state == "playing")
         self.assertEqual(self.s.load.await_count, 2)
+
+    async def test_chime_checks_proxy_and_recovers_from_mapping_error(self):
+        self.responses[talk.PROXY_PATH] = talk.PROXY.replace(">1001<", ">2<")
+        await self.c.async_request_refresh()
+        path = talk.talk.PATH + "/2"
+        self.responses[path] = talk.output(1001, 8)
+        await self.play()
+        await wait_for(lambda: not self.q.current)
+        self.assertEqual(self.s.error, talk.talk.TalkError.messages["talk_mapping"])
+        self.c._send_put_xml.assert_not_awaited()
+        self.responses[path] = talk.output(1001, 1)
+        await self.play()
+        await wait_for(lambda: self.s.state == "playing")
+        self.assertIsNone(self.s.error)
+        self.assertEqual(self.c._send_put_xml.await_args.args[0], path + "/open")
+        await self.s.async_media_stop()
+        self.assertEqual(self.c._send_put_xml.await_args.args[0], path + "/close")
 
     async def test_stale_route_and_removed_camera_never_play(self):
         for change in ("revision", "route", "removed"):

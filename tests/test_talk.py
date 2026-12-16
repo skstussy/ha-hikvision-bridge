@@ -11,7 +11,7 @@ import test_integration as t
 talk = t.m.talk
 PROXY_PATH = "/ISAPI/ContentMgmt/InputProxy/channels"
 PROXY = t.PROXY.replace("</online>", "</online><twoWayAudioChannelIDList>"
-                        "<twoWayAudioChannelID>2</twoWayAudioChannelID></twoWayAudioChannelIDList>")
+                        "<twoWayAudioChannelID>1001</twoWayAudioChannelID></twoWayAudioChannelIDList>")
 
 
 def output(route, ch=None, codec="G.711ulaw"):
@@ -23,6 +23,14 @@ def output(route, ch=None, codec="G.711ulaw"):
 
 def inventory(*items):
     return '<TwoWayAudioChannelList xmlns="urn:demo">' + ''.join(items) + '</TwoWayAudioChannelList>'
+
+
+def garage_output():
+    return ('<TwoWayAudioChannel xmlns="urn:nvr"><id>8008</id><enabled>false</enabled>'
+            '<audioCompressionType>G.711ulaw</audioCompressionType>'
+            '<associateVideoInputs><enabled>true</enabled><videoInputChannelList>'
+            '<videoInputChannelID>8</videoInputChannelID></videoInputChannelList>'
+            '</associateVideoInputs></TwoWayAudioChannel>')
 
 
 class TalkTests(unittest.IsolatedAsyncioTestCase):
@@ -96,6 +104,58 @@ class TalkTests(unittest.IsolatedAsyncioTestCase):
             await self.send("start")
             self.c._send_put_xml.assert_not_awaited()
             self.assertIsNone(self.c.talk_session)
+
+    async def test_garage_proxy_and_session_used_for_every_request(self):
+        self.responses[PROXY_PATH] = PROXY.replace("<id>1", "<id>8").replace(">1001<", ">9<")
+        self.responses["/ISAPI/Streaming/channels"] = t.STREAMS.replace(">10", ">80")
+        self.responses[talk.PATH] = inventory(output(1), garage_output())
+        path = talk.PATH + "/9"
+        self.responses[path] = garage_output()
+        await self.c.async_request_refresh()
+        camera = t.camera.HikvisionCameraEntity(self.c, "TEST", "8")
+        self.c.entities = {"camera.garage": camera}
+        self.msg.update(entity_id="camera.garage", revision=self.c.media_camera("8")["identity_revision"])
+        self.c._send_put_xml.side_effect = [
+            '<TwoWayAudioSession xmlns="urn:nvr"><sessionId>456</sessionId></TwoWayAudioSession>', ""]
+        await self.send("start")
+        self.conn.send_result.assert_called_once_with(1, {"codec": "g.711ulaw"})
+        self.assertEqual(self.c._send_put_xml.await_args.args, (path + "/open", None))
+        upload = path + "/audioData?sessionId=456"
+        self.c.digest.build.assert_called_with("PUT", upload)
+        self.assertTrue(self.writer.write.call_args.args[0].startswith(f"PUT {upload} HTTP/1.1".encode()))
+        await self.send("stop")
+        self.assertEqual(self.c._send_put_xml.await_args.args, (path + "/close?sessionId=456", None))
+
+    async def test_proxy_rejects_wrong_camera_codec_id_busy_or_unreadable_detail(self):
+        self.responses[PROXY_PATH] = PROXY.replace(">1001<", ">2<")
+        await self.c.async_request_refresh()
+        for detail, code in [
+            (output(1001, 8), "talk_mapping"), (output(1001, 1, "G.711alaw"), "talk_mapping"),
+            (output(999, 1), "talk_mapping"), (output(1001), "talk_mapping"),
+            (output(1001, 1).replace("false", "true"), "talk_busy"),
+            (RuntimeError("private detail"), "talk_mapping"),
+        ]:
+            self.responses[talk.PATH + "/2"] = detail
+            await self.send("start")
+            self.conn.send_error.assert_called_with(1, code, talk.TalkError.messages[code])
+            self.c._send_put_xml.assert_not_awaited()
+            self.assertIsNone(self.c.talk_session)
+        self.dial.assert_not_awaited()
+
+    async def test_shared_or_ambiguous_proxy_does_not_offer_speakers(self):
+        for proxy in (PROXY.replace("1001", "2/other"),
+                      PROXY.replace("</twoWayAudioChannelIDList>", "<twoWayAudioChannelID>3</twoWayAudioChannelID></twoWayAudioChannelIDList>"),
+                      "<channels>"+PROXY+PROXY.replace("<id>1", "<id>2")+"</channels>"):
+            self.responses[PROXY_PATH] = proxy
+            await self.c.async_request_refresh()
+            self.assertNotIn("talk_route", self.c.media_camera("1"))
+
+    async def test_bad_session_id_released_without_forwarding(self):
+        self.c._send_put_xml.side_effect = ["<TwoWayAudioSession><sessionId>x&amp;y</sessionId></TwoWayAudioSession>", ""]
+        await self.send("start")
+        self.dial.assert_not_awaited()
+        self.assertEqual(self.c._send_put_xml.await_args.args[0], talk.PATH + "/1001/close")
+        self.assertIsNone(self.c.talk_session)
 
     async def test_raw_audio_owner_binding_and_close(self):
         await self.send("start")

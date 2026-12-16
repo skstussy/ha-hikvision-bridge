@@ -748,7 +748,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
     async def _send_put_xml(
         self,
         path: str,
-        xml_body: str,
+        xml_body: str | None,
         *,
         expected: tuple[int, ...] = (200, 201, 204),
         control_target: tuple[str, str] | None = None,
@@ -761,7 +761,7 @@ class HikvisionCoordinator(DataUpdateCoordinator):
             control_target=control_target,
             cleanup_target=cleanup_target,
             expected=expected,
-            headers={"Content-Type": "application/xml; charset=UTF-8"},
+            headers={"Content-Type": "application/xml; charset=UTF-8"} if xml_body is not None else None,
             allow_empty=True,
         )
 
@@ -1325,12 +1325,13 @@ class HikvisionCoordinator(DataUpdateCoordinator):
                     text = await resp.text()
                     if resp.status == 401 and attempt == 0:
                         self._refresh_digest_from_header(resp.headers.get("WWW-Authenticate"))
+                        debug_path = path.partition("?")[0]
                         self._push_debug_event(
                             category="backend",
                             event="auth_challenge_refreshed",
-                            message=f"Refreshing digest challenge for {method} {path}",
+                            message=f"Refreshing digest challenge for {method} {debug_path}",
                             camera_id=None,
-                            context={"method": method, "path": path},
+                            context={"method": method, "path": debug_path},
                         )
                         continue
                     if resp.status not in expected:

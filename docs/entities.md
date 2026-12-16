@@ -22,7 +22,9 @@ Open a single live camera as a Home Assistant administrator over HTTPS. Hold the
 
 The bridge checks the recorder's proxy channels and [ISAPI two-way audio inventory](https://raw.githubusercontent.com/loozhengyuan/hikvision-sdk/master/resources/isapi.pdf#page=123). It requires an explicit video input mapping with G.711 μ-law or A-law. A recorder speaker, a microphone on a video stream or a camera model name alone cannot establish that mapping. If the microphone button is missing, check the camera attributes above and the card's **Show two-way audio** setting.
 
-The bridge checks the mapping and whether the route is idle again when you start. One administrator can talk per recorder for up to 60 seconds. The browser sends mono audio through the Home Assistant connection. The bridge forwards it using the recorder connection's existing HTTP or HTTPS settings. Use HTTPS with certificate verification for an authenticated, encrypted recorder connection. The bridge does not save a recording of your voice. Test at the camera to confirm speaker output, as discovery only confirms advertised capabilities.
+The bridge checks the mapping and whether the route is idle again when you start. Some recorders use different numbers for the camera, the speaker and the address used to open it. For example, camera 8 can have speaker ID 8008 and use proxy channel 9. The bridge reads the proxy address from the recorder and verifies that it points to the same speaker, camera and codec before sending audio. No channel offset or YAML setting is needed.
+
+One administrator can talk per recorder for up to 60 seconds. The browser sends mono audio through the Home Assistant connection. The bridge forwards it using the recorder connection's existing HTTP or HTTPS settings. Use HTTPS with certificate verification for an authenticated, encrypted recorder connection. The bridge does not save a recording of your voice. Test at the camera to confirm speaker output, as discovery only confirms advertised capabilities.
 
 ## Camera speakers
 
@@ -36,6 +38,8 @@ These are [Home Assistant media players](https://www.home-assistant.io/integrati
 2. Open **More → Camera speakers** in the full card. Press **Test** on that camera only. This plays a short chime without using TTS or your microphone. Check the sound at the camera.
 3. Select one or more speakers, choose a TTS engine, enter a short message and press **Announce**. The selected provider processes the text. Use a local provider such as Piper to keep speech generation local.
 4. **Stop** interrupts the announcement and clears pending messages for that speaker. It leaves live Talk and listening settings alone.
+
+**Idle** means no announcement is playing. **Last announcement failed** stays visible until the next attempt. If the route cannot be verified, check the camera assignment on the recorder and let the bridge refresh before retrying. If the speaker is in use, end the other Talk session first.
 
 ### Automations
 

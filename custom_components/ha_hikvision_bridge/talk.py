@@ -15,6 +15,21 @@ PATH = "/ISAPI/System/TwoWayAudio/channels"
 _LOGGER = logging.getLogger(__name__)
 
 
+class TalkError(ValueError):
+    """Fixed, public errors shared by the dashboard and media player."""
+
+    messages = {
+        "talk_mapping": "Could not verify the camera speaker route",
+        "talk_busy": "Speaker in use · end the other Talk session and retry",
+        "talk_open": "Recorder rejected the speaker connection",
+        "talk_upload": "Recorder refused the audio stream",
+    }
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(self.messages[code])
+
+
 def routes(root, *, idle=False):
     """Ignore local recorder speakers, shared outputs and unverified encodings."""
     candidates = {}
@@ -58,8 +73,10 @@ async def discover(coordinator, cameras):
         _LOGGER.debug("Intercom discovery unavailable")
         return
     for ch, route in mapping.items():
-        if cameras.get(ch, {}).get("talk_proxy"):
-            cameras[ch]["talk_route"] = route
+        if proxy := cameras.get(ch, {}).get("talk_proxy"):
+            # Bind both IDs to queued jobs and live sessions. The inventory
+            # ID describes the output, the proxy ID addresses the endpoint.
+            cameras[ch]["talk_route"] = (*route, proxy)
 
 
 class TalkSession:
@@ -71,6 +88,7 @@ class TalkSession:
         self.route = coordinator.media_camera(self.channel).get("talk_route")
         self.writer = self.reader = self.timer = None
         self.opened = False
+        self.session_query = ""
         self.transmitting = False
         self.lock = asyncio.Lock()
         self.deadline = asyncio.get_running_loop().time() + 60
@@ -92,25 +110,56 @@ class TalkSession:
     def expire(self):
         self.c.hass.async_create_task(self.close())
 
+    async def _verified_path(self):
+        inventory = await self.c._request_xml("GET", PATH)
+        self.check()
+        ident, codec, proxy = self.route
+        expected = (ident, codec)
+        if routes(inventory).get(self.channel) != expected:
+            raise TalkError("talk_mapping")
+        if routes(inventory, idle=True).get(self.channel) != expected:
+            raise TalkError("talk_busy")
+        path = PATH + "/" + proxy
+        if proxy != ident:
+            # Some NVRs list output 8008 for video input 8 but address it
+            # via proxy 9. Never infer an offset or try a different speaker.
+            try:
+                detail = await self.c._request_xml("GET", path)
+            except Exception as err:
+                raise TalkError("talk_mapping") from err
+            self.check()
+            if (detail.tag.split("}")[-1] != "TwoWayAudioChannel"
+                    or routes(detail) != {self.channel: expected}):
+                raise TalkError("talk_mapping")
+            if routes(detail, idle=True).get(self.channel) != expected:
+                raise TalkError("talk_busy")
+        return path
+
     async def start(self):
         async with self.lock:
             self.check()
             async with asyncio.timeout(8):
-                mapping = routes(await self.c._request_xml("GET", PATH), idle=True)
-                self.check()
-                if mapping.get(self.channel) != self.route:
-                    raise ValueError("Talk channel changed or in use")
-                self.path = PATH + "/" + self.route[0]
+                self.path = await self._verified_path()
                 try:
-                    reply = await self.c._send_put_xml(self.path + "/open", "", control_target=(self.channel, self.revision))
+                    reply = await self.c._send_put_xml(self.path + "/open", None, control_target=(self.channel, self.revision))
                     if reply.strip():
                         root = ET.fromstring(reply)
                         if root.tag.split("}")[-1] != "TwoWayAudioSession" and safe_find_text(root, "statusCode") != "1":
-                            raise ValueError("Talk channel refused")
+                            raise TalkError("talk_open")
+                        session = safe_find_text(root, "sessionId")
+                        if session:
+                            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
+                                self.opened = True
+                                raise TalkError("talk_open")
+                            self.session_query = "?sessionId=" + session
                 except (asyncio.CancelledError, TimeoutError, ET.ParseError):
                     # An interrupted reply can leave our previously idle route open.
                     self.opened = True
                     raise
+                except TalkError:
+                    raise
+                except Exception as err:
+                    raise TalkError("talk_open") from err
                 self.opened = True
                 self.check()
                 await self.connect()
@@ -120,7 +169,7 @@ class TalkSession:
     async def connect(self):
         # ISAPI audioData uses raw G.711 after a zero-length PUT, never HTTP
         # chunk framing. Keep this socket entirely separate from HA's pool.
-        path = self.path + "/audioData"
+        path = self.path + "/audioData" + self.session_query
         c = self.c
         context = None
         if c.use_https:
@@ -144,7 +193,7 @@ class TalkSession:
                 return
             challenge = re.search(rb"\r\nwww-authenticate:[ \t]*(Digest [^\r\n]+)", headers, re.I)
             if attempt or not re.match(rb"HTTP/1\.[01] 401\b", headers) or not challenge:
-                raise ValueError("Audio data rejected")
+                raise TalkError("talk_upload")
             self.writer.close()
             self.writer = None
             c._refresh_digest_from_header(challenge[1].decode("latin-1"))
@@ -180,7 +229,8 @@ class TalkSession:
                 if self.opened and self.c._same_lens_target(self.channel, self.revision):
                     self.opened = False
                     async with asyncio.timeout(3):
-                        await self.c._send_put_xml(self.path + "/close", "", cleanup_target=(self.channel, self.revision))
+                        await self.c._send_put_xml(self.path + "/close" + self.session_query, None,
+                                                   cleanup_target=(self.channel, self.revision))
             except Exception:
                 _LOGGER.warning("Could not confirm intercom shutdown for channel %s", self.channel)
             finally:

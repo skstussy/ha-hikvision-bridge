@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import xml.etree.ElementTree as ET
+from collections import Counter
 from ipaddress import ip_address
 from typing import Any
 
@@ -260,10 +261,18 @@ def parse_input_proxy_channels(xml_obj: ET.Element | None) -> list[dict[str, Any
     if xml_obj is None:
         return channels
 
+    # Keep only unambiguous, single-camera proxy addresses. A shared ID is
+    # unsafe even if the other input has multiple outputs or is offline.
+    proxies = Counter((e.text or "").strip() for e in _iter_elements_by_local_name(xml_obj, "twoWayAudioChannelID"))
     for channel in _iter_elements_by_local_name(xml_obj, "InputProxyChannel"):
         cam_id = safe_find_text(channel, "id")
         if not cam_id:
             continue
+        links = [(e.text or "").strip() for e in _iter_elements_by_local_name(channel, "twoWayAudioChannelID")]
+        proxy = links[0] if len(links) == 1 else ""
+        if (not proxy or len(proxy) > 10 or not proxy.isascii() or not proxy.isdecimal()
+                or proxy.startswith("0") or proxies[proxy] != 1):
+            proxy = None
         channels.append(
             {
                 "id": str(cam_id),
@@ -276,11 +285,7 @@ def parse_input_proxy_channels(xml_obj: ET.Element | None) -> list[dict[str, Any
                 "manufacturer": safe_find_text(channel, "manufacturer") or "Hikvision",
                 "ip_address": _camera_address(channel),
                 "manage_port": safe_find_text(channel, "managePort") or safe_find_text(channel, "portNo"),
-                # This proxy ID signals support. It is not the ISAPI speaker route.
-                "talk_proxy": any(
-                    0 < len(value := (e.text or "").strip()) <= 10 and value.isdecimal() and int(value) > 0
-                    for e in _iter_elements_by_local_name(channel, "twoWayAudioChannelID")
-                ),
+                "talk_proxy": proxy,
             }
         )
     return channels

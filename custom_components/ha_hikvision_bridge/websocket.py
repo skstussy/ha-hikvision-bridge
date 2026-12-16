@@ -17,7 +17,7 @@ from homeassistant.exceptions import Unauthorized
 from .const import DOMAIN
 from .helpers import safe_find_text
 from .isapi_probe import async_run_probe, build_catalog_snapshot
-from .talk import TalkSession
+from .talk import TalkError, TalkSession
 
 
 def _iter_coordinators(hass: HomeAssistant, entry_id: str | None = None) -> list:
@@ -207,7 +207,7 @@ async def async_handle_talk(hass, connection, msg):
         coordinator.talk_session = session
     elif (action == "start" or not session or session.owner is not connection or session.entity is not entity
           or session.token != msg["session"] or session.revision != revision):
-        connection.send_error(msg["id"], "unavailable", "Talk channel busy or closed")
+        connection.send_error(msg["id"], "talk_busy" if action == "start" else "unavailable", "Talk channel busy or closed")
         return
     try:
         if action == "start":
@@ -219,6 +219,10 @@ async def async_handle_talk(hass, connection, msg):
     except asyncio.CancelledError:
         await session.close()
         raise
+    except TalkError as err:
+        await session.close()
+        connection.send_error(msg["id"], err.code, str(err))
+        return
     except Exception:
         await session.close()
         connection.send_error(msg["id"], "unavailable", "Intercom unavailable")
