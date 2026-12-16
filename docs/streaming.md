@@ -39,7 +39,19 @@ The **mode** selects a source for the Home Assistant player.
 | `rtsp`, `webrtc` | Prefer the standard recorder RTSP path. |
 | `snapshot` | Request still JPEG images. The live image refreshes periodically and has no sound. |
 
-Both RTSP paths use the recorder host. A WebRTC preference alone cannot guarantee WebRTC delivery. Browser, codecs and the Home Assistant stream environment matter. The companion card can follow the bridge with `stream_mode: auto` and `stream_channel: auto`. A fixed card preference can reapply a setting you change elsewhere.
+Both RTSP paths use the recorder host. The recorder can send RTSP to Home Assistant while Home Assistant delivers WebRTC to the browser. **More → Stream mode** shows the requested mode and confirms WebRTC when incoming video statistics are available. **Unconfirmed** can appear even with working video. **More → Stream quality** compares the reported profiles without starting video for each camera.
+
+The companion card follows the bridge with `stream_mode: auto` and `stream_channel: auto`. Explicit preferences are applied on first selection in a card instance. Changing the shared profile can reconnect other viewers.
+
+## Automatic fullscreen HD
+
+To keep other viewers on their current stream, the bridge can provide a separate live main-stream camera for each channel. This is optional and disabled by default. **Review user access to the additional camera entities.** They can be viewed independently of the card.
+
+1. Open the recorder options in **Settings → Devices & services → HA Hikvision Bridge**. Enable **Expose separate main-stream cameras for fullscreen HD** and save. The integration reloads.
+2. In the companion card editor enable **Automatic fullscreen HD**, or add `fullscreen_hd: true` to the card YAML.
+3. Enter fullscreen from a live single-camera sub-stream. The card uses a uniquely matched main-stream camera and returns to the normal player on exit. If the main stream is missing or stalls, the normal player is used. The card leaves grid, snapshot and playback views alone.
+
+Main-stream playback can require more network capacity and browser codec support. The option leaves the recorder's encoding settings unchanged.
 
 ## Change one camera
 

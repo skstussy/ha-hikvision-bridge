@@ -23,6 +23,6 @@ The integration connects Home Assistant to a Hikvision recorder. The optional [d
 
 ## Upgrades and development
 
-For prerelease testing, install [Bridge 1.2.0b16](release-notes-1.2.0b16.md) and restart Home Assistant before updating to [Card 1.7.0b19](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b19).
+For prerelease testing, install [Bridge 1.2.0b17](release-notes-1.2.0b17.md) and restart Home Assistant before updating to [Card 1.7.0b20](https://github.com/skstussy/ha-hikvision-bridge-card/releases/tag/1.7.0b20).
 
 Read the [1.2.0 release notes](release-notes-1.2.0.md) before upgrading from the 1.1 series. Contributors can explore the [architecture](architecture.md) and [release checklist](release-checklist.md).

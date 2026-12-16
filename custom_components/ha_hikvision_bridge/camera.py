@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 from aiohttp import ClientError
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import callback
@@ -7,6 +9,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFa
 
 from .const import (
     CONF_CHANNEL_ZERO,
+    CONF_FULLSCREEN_HD,
     DEFAULT_STREAM_MODE,
     DOMAIN,
     STREAM_MODE_RTSP,
@@ -39,7 +42,82 @@ def _entities(coordinator, entry, dvr_serial):
     ]
     if getattr(entry, "options", {}).get(CONF_CHANNEL_ZERO):
         entities.append(HikvisionChannelZero(coordinator, entry, dvr_serial))
+    if getattr(entry, "options", {}).get(CONF_FULLSCREEN_HD):
+        entities.extend(HikvisionMainStream(coordinator, dvr_serial, cam["id"])
+                        for cam in coordinator.data.get("cameras", []))
     return entities
+
+
+class HikvisionMainStream(CoordinatorEntity, Camera):
+    """Optional live-only camera. Never join the playback or control registry."""
+
+    _attr_supported_features = CameraEntityFeature.STREAM
+    _attr_has_entity_name = True
+    _attr_name = "Main stream"
+    use_stream_for_stills = True
+
+    def __init__(self, coordinator, dvr_serial, channel):
+        CoordinatorEntity.__init__(self, coordinator)
+        Camera.__init__(self)
+        self.channel = str(channel)
+        self._attr_unique_id = f"hikvision_{dvr_serial}_live_main_{self.channel}"
+        self._attr_device_info = build_camera_device_info(
+            dvr_serial, coordinator.get_camera(self.channel), coordinator.recorder_device_id
+        )
+
+    def _main_id(self):
+        c = self.coordinator
+        cam = c.media_camera(self.channel)
+        profile = (cam.get("stream_profile_map") or {}).get("main") or {}
+        ident = str(profile.get("stream_id", ""))
+        if (c.entry.options.get(CONF_FULLSCREEN_HD) and c.last_update_success
+                and cam.get("identity_revision") and cam.get("online") is not False
+                and profile.get("video_enabled", True) and ident == self.channel + "01"):
+            return ident
+        return None
+
+    @property
+    def available(self):
+        return bool(self._main_id())
+
+    @property
+    def extra_state_attributes(self):
+        c = self.coordinator
+        return {"entry_id": c.entry.entry_id, "bridge_role": "fullscreen_main",
+                "source_channel": self.channel, "card_visible": False, "stream_id": self._main_id(),
+                "identity_revision": c.media_camera(self.channel).get("identity_revision")}
+
+    async def stream_source(self):
+        c = self.coordinator
+        ident = self._main_id()
+        return build_rtsp_direct_url(c.username, c.password, c.host, ident, c.rtsp_port) if ident else None
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.coordinator.main_stream_entities[self.channel] = self
+
+    def detach_stream(self):
+        previous, self.stream = self.stream, None
+        if previous is not None:
+            settings = getattr(previous, "dynamic_stream_settings", None)
+            if settings is not None:
+                settings.preload_stream = False
+            self.coordinator.track_stream_stop(self.channel, previous)
+
+    @callback
+    def _handle_coordinator_update(self):
+        if self.stream is not None and not self.available and self.coordinator.entry_state == "ready":
+            self.detach_stream()
+            self.hass.async_create_task(self.coordinator.async_stop_detached_streams(channels={self.channel}))
+        super()._handle_coordinator_update()
+
+    async def async_will_remove_from_hass(self):
+        c = self.coordinator
+        if c.main_stream_entities.get(self.channel) is self:
+            del c.main_stream_entities[self.channel]
+        if c.entry_state in ("unloading", "partial_unload", "cleanup_failed"):
+            self.detach_stream()
+        await super().async_will_remove_from_hass()
 
 
 class HikvisionChannelZero(CoordinatorEntity, Camera):
@@ -176,6 +254,7 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
         cam = self._cam()
         stream = self._stream()
         profiles = self._stream_profiles()
+        identity = cam.get("_verified_serial") or cam.get("serial_number") or cam.get("identity_revision")
         storage = self.coordinator.data.get("storage", {})
         active_video_method = (
             "Snapshot"
@@ -199,6 +278,13 @@ class HikvisionCameraEntity(CoordinatorEntity, Camera):
             if self.coordinator.get_selected_stream_profile(self._cam_id) == "main"
             else "Sub-stream",
             "available_stream_profiles": sorted(list(profiles.keys())),
+            "display_key": hashlib.sha256(str(identity).encode()).hexdigest()[:24] if identity else None,
+            "stream_settings": {
+                name: {k: profile.get(k) for k in (
+                    "width", "height", "video_codec", "max_frame_rate", "bitrate_mode", "constant_bitrate"
+                )}
+                for name, profile in profiles.items() if name in ("main", "sub") and isinstance(profile, dict)
+            },
             "main_stream_id": self._profile_stream_id(profiles.get("main")),
             "sub_stream_id": self._profile_stream_id(profiles.get("sub")),
             "ptz_supported": cam.get("ptz_supported"),

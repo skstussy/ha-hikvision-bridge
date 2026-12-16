@@ -73,6 +73,7 @@ STREAM_PROFILE_OPTIONS = (STREAM_PROFILE_MAIN, STREAM_PROFILE_SUB)
 
 
 CONF_CHANNEL_ZERO = "channel_zero"
+CONF_FULLSCREEN_HD = "fullscreen_hd"
 CONF_PLAYBACK_CLOCK = "playback_clock"
 CONF_DEBUG_ENABLED = "debug_enabled"
 CONF_DEBUG_CATEGORIES = "debug_categories"

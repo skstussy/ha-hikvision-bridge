@@ -315,6 +315,13 @@ def parse_streaming_channels(xml_obj: ET.Element | None) -> dict[str, list[dict[
         if video is not None:
             video_enabled = video_enabled and coerce_bool(video.findtext("{*}enabled"), default=True)
 
+        # Some recorders include both settings even when only one is active.
+        bitrate_mode = safe_find_text(channel, "videoBitRateType") or safe_find_text(
+            channel, "videoQualityControlType"
+        )
+        cap = safe_find_text(channel, "vbrUpperCap")
+        constant = safe_find_text(channel, "constantBitRate")
+        bitrate = (constant or cap) if (bitrate_mode or "").upper() == "CBR" else (cap or constant)
         entry = {
             "id": str(stream_id),
             "stream_id": str(stream_id),
@@ -332,11 +339,9 @@ def parse_streaming_channels(xml_obj: ET.Element | None) -> dict[str, list[dict[
             "video_codec": safe_find_text(channel, "videoCodecType"),
             "width": safe_find_text(channel, "videoResolutionWidth"),
             "height": safe_find_text(channel, "videoResolutionHeight"),
-            "bitrate_mode": safe_find_text(channel, "videoBitRateType")
-            or safe_find_text(channel, "videoQualityControlType"),
-            "constant_bitrate": safe_find_text(channel, "vbrUpperCap")
-            or safe_find_text(channel, "constantBitRate"),
-            "bitrate": safe_find_text(channel, "constantBitRate") or safe_find_text(channel, "vbrUpperCap"),
+            "bitrate_mode": bitrate_mode,
+            "constant_bitrate": bitrate,
+            "bitrate": bitrate,
             "max_frame_rate": safe_find_text(channel, "maxFrameRate"),
             "audio_codec": safe_find_text(channel, "audioCompressionType"),
             "video_input_channel_id": safe_find_text(channel, "dynVideoInputChannelID")

@@ -96,6 +96,70 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(c.audio.async_stop_all_native_streams)
         self.addAsyncCleanup(c.video.async_stop_all_monitors)
 
+    def test_stream_settings_choose_bitrate_for_the_active_rate_control(self):
+        for mode, expected in (("CBR", "1024"), ("VBR", "512")):
+            xml = ET.fromstring(f"""<StreamingChannelList>
+                <StreamingChannel><id>302</id><Video>
+                  <videoBitRateType>{mode}</videoBitRateType>
+                  <constantBitRate>1024</constantBitRate><vbrUpperCap>512</vbrUpperCap>
+                </Video></StreamingChannel></StreamingChannelList>""")
+            stream = h.parse_streaming_channels(xml)["3"][0]
+            self.assertEqual(stream["bitrate"], expected)
+            self.assertEqual(stream["constant_bitrate"], expected)
+
+    async def test_fullscreen_main_is_separate_and_opt_in(self):
+        c = self.c
+        self.assertEqual(len(camera._entities(c, c.entry, "TEST")), 1)
+        c.entry.options["fullscreen_hd"] = True
+        normal, main = camera._entities(c, c.entry, "TEST")
+        self.assertEqual(main.extra_state_attributes["bridge_role"], "fullscreen_main")
+        self.assertNotIn("channel", main.extra_state_attributes)
+        self.assertFalse(main.extra_state_attributes["card_visible"])
+        self.assertEqual(main.extra_state_attributes["identity_revision"], normal.extra_state_attributes["identity_revision"])
+        self.assertIn("/Channels/101/", await main.stream_source())
+        self.assertEqual(c.get_selected_stream_profile("1"), "sub")
+        normal._playback_active = True
+        normal._playback_uri = "recording"
+        self.assertIn("/Channels/101/", await main.stream_source())
+        self.assertEqual(await normal.stream_source(), "recording")
+        c.entry.options["fullscreen_hd"] = False
+        self.assertIsNone(await main.stream_source())
+
+    async def test_fullscreen_refuses_changed_missing_and_offline_targets(self):
+        c = self.c
+        c.entry.options["fullscreen_hd"] = True
+        main = camera.HikvisionMainStream(c, "TEST", "1")
+        cam = c.get_camera("1")
+        for key, value in (("identity_uncertain", True), ("online", False), ("stream_profile_map", {}),
+                           ("stream_profile_map", {"main": {"stream_id": "201"}})):
+            with patch.dict(cam, {key: value}):
+                self.assertIsNone(await main.stream_source())
+        c.last_update_success = False
+        self.assertIsNone(await main.stream_source())
+
+    async def test_fullscreen_stream_cleanup_on_mismatch_and_unload(self):
+        c = self.c
+        main = c.main_stream_entities["1"] = camera.HikvisionMainStream(c, "TEST", "1")
+        for stop in (c._block_recorder, c.async_stop_alarm_stream):
+            stream = main.stream = NS(stop=AsyncMock(), dynamic_stream_settings=NS(preload_stream=True))
+            await stop()
+            self.assertIsNone(main.stream)
+            self.assertFalse(stream.dynamic_stream_settings.preload_stream)
+            stream.stop.assert_awaited_once()
+            c.entry_state = "unloading"
+
+    async def test_stream_settings_are_limited_to_display_fields(self):
+        c = self.c
+        profile = c.get_stream_profiles("1")["main"]
+        profile.update(width="2592", height="1944", max_frame_rate="1500", rtsp_url="private")
+        attrs = self.entity.extra_state_attributes
+        public = attrs["stream_settings"]
+        self.assertEqual(set(public), {"main", "sub"})
+        self.assertEqual(public["main"]["width"], "2592")
+        self.assertEqual(public["main"]["max_frame_rate"], "1500")
+        self.assertNotIn("private", str(public))
+        self.assertNotIn("rtsp_url", public["main"])
+
     async def test_discovery_to_monitor_audio_and_profile(self):
         c = self.c
         self.assertEqual(c.get_stream_profiles("1")["main"]["id"], "101")

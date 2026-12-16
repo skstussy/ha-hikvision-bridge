@@ -1846,9 +1846,15 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         await async_finish_cleanup(*cleanup, self.async_stop_detached_streams(channels=channels))
 
     def _detach_channel_stream(self, channel):
+        if main := self.main_stream_entities.get(str(channel)):
+            main.detach_stream()
         entity = self._find_camera_entity(channel)
         if entity is not None and entity.stream is not None:
             entity.detach_stream()
+
+    @cached_property
+    def main_stream_entities(self):
+        return {}
 
     @cached_property
     def _pending_stream_stops(self) -> dict[int, tuple[str, Any, asyncio.Lock]]:
@@ -2012,6 +2018,8 @@ class HikvisionCoordinator(DataUpdateCoordinator):
         if self.entry_state in ("unloading", "partial_unload", "cleanup_failed"):
             if (mosaic := getattr(self, "channel_zero_entity", None)) is not None:
                 mosaic.detach_stream()
+            for main in self.main_stream_entities.values():
+                main.detach_stream()
             for entity in getattr(self, "entities", {}).values():
                 if entity.stream is not None:
                     entity.detach_stream()

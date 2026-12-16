@@ -10,11 +10,15 @@ Use **Developer Tools → States** to inspect an entity. Names vary by installat
 | `online`, `identity_uncertain` | Whether the recorder reports connectivity and whether identity needs confirmation. Missing online data is inconclusive. |
 | `identity_revision` | An opaque reference for detecting a changed camera when restoring a PTZ position. |
 | `stream_id`, `stream_profile`, `available_stream_profiles` | The current stream and available choices. The channel number and stream ID have different meanings. |
+| `stream_settings` | Reported main and sub-stream dimensions, codec, maximum frame rate in hundredths of a frame per second, bitrate mode and configured bitrate in kbps. These are recorder settings. |
+| `display_key` | Opaque camera reference for per-user video sizing in the browser. |
 | `ptz_supported`, `ptz_unsupported_reason` | Whether the bridge can issue PTZ commands and any reported limitation. |
 | `talkback_supported`, `talkback_codec` | Whether the recorder advertises a unique supported speaker route for this camera and which G.711 codec it uses. |
 | `playback_supported`, `playback_active`, `playback_error` | Recording support, source selection and playback errors. |
 
 An idle camera can be healthy. A restored unavailable entity can still appear in the registry after a failed setup. Confirm a current channel attribute and then open live video.
+
+The optional [fullscreen HD camera](streaming.md#automatic-fullscreen-hd) has `bridge_role: fullscreen_main` and `source_channel`. It serves live video only. Use the original camera entity for controls, playback and automations.
 
 ## Two-way audio
 

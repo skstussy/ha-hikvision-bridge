@@ -12,6 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CONF_CHANNEL_ZERO,
+    CONF_FULLSCREEN_HD,
     CONF_DEBUG_CATEGORIES,
     CONF_DEBUG_ENABLED,
     CONF_HOST,
@@ -225,6 +226,7 @@ class HikvisionOptionsFlow(config_entries.OptionsFlowWithReload):
                         for field in ("ffmpeg_path", "model_source", "classifier_model_source")
                     },
                     CONF_CHANNEL_ZERO: bool(user_input.get(CONF_CHANNEL_ZERO, False)),
+                    CONF_FULLSCREEN_HD: bool(user_input.get(CONF_FULLSCREEN_HD, self.config_entry.options.get(CONF_FULLSCREEN_HD, False))),
                     CONF_PLAYBACK_CLOCK: user_input.get(
                         CONF_PLAYBACK_CLOCK, self.config_entry.options.get(CONF_PLAYBACK_CLOCK, "auto")
                     ),
@@ -248,6 +250,10 @@ class HikvisionOptionsFlow(config_entries.OptionsFlowWithReload):
                 vol.Optional(
                     CONF_CHANNEL_ZERO,
                     default=self.config_entry.options.get(CONF_CHANNEL_ZERO, False),
+                ): bool,
+                vol.Optional(
+                    CONF_FULLSCREEN_HD,
+                    default=self.config_entry.options.get(CONF_FULLSCREEN_HD, False),
                 ): bool,
                 vol.Optional(
                     CONF_DEBUG_ENABLED,
